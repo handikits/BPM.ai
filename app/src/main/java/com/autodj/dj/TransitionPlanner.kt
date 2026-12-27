@@ -94,6 +94,28 @@ object TransitionPlanner {
 
     private class Candidate(val recipe: Recipe, val entryBar: Int, val exitBar: Int, val mixBars: Int, val score: Double)
 
+    /** Whether the two songs' beats can be locked together: tempos close enough to stretch, and both sure. */
+    fun beatsMatch(a: TrackInfo, b: TrackInfo) =
+        abs(speedFor(a.bpm, b.bpm) - 1) <= MAX_STRETCH && !a.tempoUnsure && !b.tempoUnsure
+
+    /**
+     * The mix of kind [asked] out of [a] and into [b], or null when these two songs, or what is left
+     * of [a], have no room for it. [make] plans with a recipe forced.
+     */
+    fun asAsked(asked: Recipe, a: TrackInfo, aPitchSemis: Int, b: TrackInfo, make: (Recipe) -> Transition): Transition? {
+        val match = beatsMatch(a, b)
+        val possible = when (asked) {
+            Recipe.DOUBLE_START -> false
+            // Planned from the lyrics: whether there is a line for them shows only in the result.
+            Recipe.FADE, Recipe.WORD_PLAY, Recipe.VOCAL_TEASE -> true
+            else -> if (a.tempoUnsure || b.tempoUnsure) asked == Recipe.HARD_CUT else MixMode.entries.any { m ->
+                DecisionEngine.scores(a, b, match, speedFor(a.bpm, b.bpm), emptyList(), keysFit(a, aPitchSemis, b), m, b.genreFamily)[asked]!!.isFinite()
+            }
+        }
+        if (!possible) return null
+        return make(asked).takeIf { it.recipe == asked && (asked != Recipe.WORD_PLAY || it.description.startsWith("Word play “")) }
+    }
+
     fun plan(
         a: TrackInfo,
         aEntryBar: Int,
@@ -117,8 +139,17 @@ object TransitionPlanner {
         exitAt: Int? = null,
         /** Only moves that overlap the songs: A keeps playing to the end of the mix. */
         blendOnly: Boolean = false,
+        /** Songs whose beats can't be matched get a plain fade instead of a trick that hides it. */
+        fadeMismatch: Boolean = false,
+        /** How long the listener likes mixes to take. */
+        length: MixLength = MixLength.NORMAL,
     ): Transition {
+        if (forced == null && fadeMismatch && !beatsMatch(a, b)) {
+            return plan(a, aEntryBar, nowSec, b, history, Recipe.FADE, aPitchSemis, mode, random, lyrics, styleFamily, exitAt, blendOnly, length = length)
+        }
         val family = styleFamily ?: b.genreFamily
+        // Who skips doesn't want to wait through a long mix.
+        val timing = MixTiming(if (length == MixLength.LONG && exitAt != null && !blendOnly) MixLength.NORMAL else length, a.barSec)
         val multiple = tempoMultiple(a.bpm, b.bpm)
         val speed = a.bpm * multiple / b.bpm
         // A doubted tempo (the beat finder flipped between readings) can't be beat-matched: such a
@@ -146,8 +177,8 @@ object TransitionPlanner {
             null
         }
         if (forced == Recipe.VOCAL_TEASE) tease?.transition?.let { return it }
-        // Ramp-ups stay short: the new song should arrive, not wait behind a long build.
-        val rampBars = 4
+        // Ramp-ups stay short, unless long mixes are asked for: the new song should arrive, not wait behind a long build.
+        val rampBars = timing.rampBars
         // An energy lift: B one or two steps up the wheel and no quieter. One step mixes as it
         // is; two steps clash in an overlap, so cuts (which play B unshifted) get a nudge, while a
         // blend still pitches B into A's key.
@@ -159,7 +190,7 @@ object TransitionPlanner {
             listOf(Recipe.HARD_CUT to 0.0)
         } else {
             DecisionEngine.scores(a, b, beatmatched, speed, history, keysFit, mode, family)
-                .mapValues { (r, s) -> if (lift == 2 && r.cut) s + LIFT_CUT_BONUS else s }
+                .mapValues { (r, s) -> (if (lift == 2 && r.cut) s + LIFT_CUT_BONUS else s) - if (timing.long && r in MixTiming.QUICK) LONG_QUICK_COST else 0.0 }
                 .filterValues { it.isFinite() }
                 .filterKeys { !blendOnly || !it.cut }
                 .entries.sortedByDescending { it.value }
@@ -177,7 +208,8 @@ object TransitionPlanner {
             .takeWhile { b.barTime(it) - b.barTime(firstPhrase) <= MAX_VOCAL_SKIP_SEC }
             .firstOrNull { b.isPhraseStart(it) && b.vocalIn(it, it + 8) >= VOCAL }
         // For a bass drop: start B 16 (or 8) bars before its drop, so the drop lands in the mix.
-        val bassDropEntry = listOf(8, 16).map { b.introEndBar - it }.firstOrNull { it >= musicFrom && b.isPhraseStart(it) }
+        val longDrop = timing.long && 16 * a.barSec <= LONG_DROP_SEC
+        val bassDropEntry = (if (longDrop) listOf(16, 8) else listOf(8, 16)).map { b.introEndBar - it }.firstOrNull { it >= musicFrom && b.isPhraseStart(it) }
             ?.takeIf { b.introEndBar < b.barCount - 32 }
         // B's first phrase at its main tempo: where an overlap can go if B opens at another tempo.
         val steadyEntry = (musicFrom until b.barCount - 32)
@@ -197,11 +229,13 @@ object TransitionPlanner {
             ).distinct()
 
         // The best few styles first; if none of them fits anywhere, every style.
-        val skip = exitAt?.let { Skip(it, nowSec) }
-        val lengths = BlendLength.of(family, mode)
-        var options = search(ranked.take(5), a, aEntryBar, b, entries, firstPhrase, steadyEntry, firstBar, lastBar, rampBars, beatmatched, lengths, keysFit, skip)
-        if (options.isEmpty() && ranked.size > 5) {
-            options = search(ranked.drop(5), a, aEntryBar, b, entries, firstPhrase, steadyEntry, firstBar, lastBar, rampBars, beatmatched, lengths, keysFit, skip)
+        val skip = exitAt?.let { Skip(it, nowSec, fill = blendOnly && timing.long && beatmatched) }
+        val lengths = BlendLength.of(family, mode, timing.length, a.barSec)
+        // Long mixes look at every style: often only a short one of the best few fits.
+        val few = if (timing.long) ranked.size else 5
+        var options = search(ranked.take(few), a, aEntryBar, b, entries, firstPhrase, steadyEntry, firstBar, lastBar, timing, longDrop, beatmatched, lengths, keysFit, skip)
+        if (options.isEmpty() && ranked.size > few) {
+            options = search(ranked.drop(few), a, aEntryBar, b, entries, firstPhrase, steadyEntry, firstBar, lastBar, timing, longDrop, beatmatched, lengths, keysFit, skip)
         }
         // Variety: any style nearly as good as the best is fair game, so sets don't repeat one move.
         val top = options.maxOfOrNull { it.score }
@@ -214,7 +248,7 @@ object TransitionPlanner {
         // Nothing fits (track nearly over): short filter fade from the next bar that leaves room.
         // A skip that nothing has room for cuts on its bar.
         val c = best ?: if (exitAt != null) Candidate(Recipe.HARD_CUT, firstPhrase, exitAt, 0, 0.0) else Candidate(
-            Recipe.FILTER_FADE, firstPhrase,
+            if (forced == Recipe.FADE) Recipe.FADE else Recipe.FILTER_FADE, firstPhrase,
             exitBar = min(max(firstBar, a.outroStartBar), max(0, lastBar - 4)).coerceAtLeast(max(0, a.barAt(nowSec) + 1)),
             mixBars = max(1, min(4, lastBar - max(0, a.barAt(nowSec) + 1))),
             score = 0.0,
@@ -222,9 +256,9 @@ object TransitionPlanner {
 
         val turn = Math.floorMod((a.uri + b.uri).hashCode(), 3)
         val drum = SfxDressing.drum(if (SfxDressing.regional(a)) a else b, turn)
-        val raw = RecipeBuilder(a, b, a.barTime(c.exitBar), b.barTime(c.entryBar), multiple, beatmatched)
+        val raw = RecipeBuilder(a, b, a.barTime(c.exitBar), b.barTime(c.entryBar), multiple, beatmatched, timing.length)
             // Trickster keeps the vocal swap short and clean: a long overlap of two half-songs sounds muffled.
-            .build(c.recipe, c.mixBars, rampBars, rampTo = 1 / speed, drum = drum, short = mode == MixMode.TRICKSTER)
+            .build(c.recipe, c.mixBars, rampBars, rampTo = 1 / speed, drum = drum, short = timing.length == MixLength.SHORT || (mode == MixMode.TRICKSTER && !timing.long))
         // A hard cut is the clean move, and a drum-fill cut brings its own drums.
         val dressed = mode == MixMode.TRICKSTER && c.recipe != Recipe.HARD_CUT && c.recipe != Recipe.DRUM_FILL_CUT
         val built = if (dressed) withSoundEffects(raw, a, b, c, entrySec = b.barTime(c.entryBar), family = family) else raw
@@ -287,11 +321,16 @@ object TransitionPlanner {
         random: Random? = null,
         lyrics: (TrackInfo) -> TimedLyrics? = { null },
         styleFamily: String? = null,
+        fadeMismatch: Boolean = false,
+        /** How long the listener likes mixes to take. */
+        length: MixLength = MixLength.NORMAL,
     ): Transition {
         val last = lastMixBar(a)
-        for (bars in FULL_SONG_BLEND_BARS) {
+        // Beats that can't be locked blend briefly, so a long run-up would only end the song early.
+        val long = MixTiming(length, a.barSec).takeIf { it.long && beatsMatch(a, b) }?.overlapBars
+        for (bars in (if (long != null) listOf(long, 8, 4).distinct() else FULL_SONG_BLEND_BARS)) {
             if (a.barTime(last - bars) <= nowSec) continue
-            val blend = plan(a, aEntryBar, nowSec, b, history, null, aPitchSemis, mode, random, lyrics, styleFamily, exitAt = last - bars, blendOnly = true)
+            val blend = plan(a, aEntryBar, nowSec, b, history, null, aPitchSemis, mode, random, lyrics, styleFamily, exitAt = last - bars, blendOnly = true, fadeMismatch = fadeMismatch, length = length)
             if (blend.recipe != Recipe.HARD_CUT) return blend
         }
         return plan(a, aEntryBar, nowSec, b, history, Recipe.HARD_CUT, aPitchSemis, mode, random, lyrics, styleFamily, exitAt = max(last, a.barAt(nowSec) + 1))
@@ -436,6 +475,9 @@ object TransitionPlanner {
         return Camelot.distance(a.keyPc + aPitchSemis, a.keyMinor, b.keyPc, b.keyMinor) <= 1
     }
 
+    /** Whether the song's key is known well enough to go by. */
+    fun keyClear(t: TrackInfo) = t.keyConfidence >= KEY_CONFIDENT
+
     private const val KEY_CONFIDENT = 0.25f
 
     /** Bars over which A eases to B's tempo before a beat-matched move. */
@@ -473,7 +515,8 @@ object TransitionPlanner {
         steadyEntry: Int?,
         firstBar: Int,
         lastBar: Int,
-        rampBars: Int,
+        timing: MixTiming,
+        longDrop: Boolean,
         beatmatched: Boolean,
         lengths: BlendLength,
         keysFit: Boolean,
@@ -481,17 +524,18 @@ object TransitionPlanner {
     ): List<Candidate> = recipes.mapNotNull { (recipe, recipeScore) ->
         var best: Candidate? = null
         run {
-            for (entry in entries) for (mix in mixOptions(recipe, beatmatched, b, entry, lengths)) {
-                val pre = if (recipe == Recipe.LOOP_RAMP) rampBars else recipe.preBars
+            for (entry in entries) for (mix in mixOptions(recipe, beatmatched, b, entry, lengths, timing)) {
+                val pre = timing.preBars(recipe, mix)
+                val tail = if (recipe.cut) timing.tailBars(recipe, mix) else mix
                 val exits = when {
                     // A skip's bar, if the move's lead-in hasn't already passed and A lasts through it.
                     skip != null -> {
                         val room = a.barTime(skip.exitBar - pre) >= skip.nowSec + SKIP_MARGIN_SEC &&
-                            skip.exitBar + (if (recipe.cut) recipe.tailBars else mix) <= lastBar
+                            skip.exitBar + tail <= lastBar && (!skip.fill || mix >= 0.7 * (lastBar - skip.exitBar))
                         if (room) skip.exitBar..skip.exitBar else IntRange.EMPTY
                     }
-                    recipe.cut -> firstBar + pre..lastBar - recipe.tailBars
-                    else -> firstBar..lastBar - mix
+                    recipe.cut -> firstBar + pre..lastBar - tail
+                    else -> firstBar..lastBar - tail
                 }
                 for (exit in exits) {
                     // A power cut stops A mid-phrase on purpose; every other move waits for a phrase.
@@ -505,7 +549,7 @@ object TransitionPlanner {
                     // An overlap needs both tracks at their main tempo for its whole length,
                     // or the beat grids drift apart (a half-time intro, a tempo switch).
                     var voices = 0.0
-                    if (!recipe.cut && mix > 0) {
+                    if (mix > 0 && recipe != Recipe.FADE) {
                         if (!a.steadyIn(a.barTime(exit), a.barTime(exit + mix))) continue
                         if (!b.steadyIn(b.barTime(entry), b.barTime(entry + mix))) continue
                         // Two singers at once is where a key clash is heard at once: never in
@@ -517,7 +561,7 @@ object TransitionPlanner {
                         }
                     }
                     val score = recipeScore + exitScore(a, aEntryBar, exit, recipe, mix, skipped = skip != null) +
-                        entryScore(b, entry, firstPhrase, steadyEntry, recipe, mix) + lengthScore(recipe, mix, lengths) + voices
+                        entryScore(b, entry, firstPhrase, steadyEntry, recipe, mix, longDrop) + lengthScore(recipe, mix, lengths) + voices - timing.shortfall(recipe, mix, beatmatched)
                     if (score > (best?.score ?: Double.NEGATIVE_INFINITY)) best = Candidate(recipe, entry, exit, mix, score)
                 }
             }
@@ -536,7 +580,8 @@ object TransitionPlanner {
         // A weave's moment is B landing, at its end.
         val swapBars = when {
             c.recipe == Recipe.WEAVE -> c.mixBars
-            !c.recipe.cut && c.recipe != Recipe.BASS_DROP -> c.mixBars / 2
+            // A cut has none, unless it is a long one.
+            c.recipe != Recipe.BASS_DROP -> c.mixBars / 2
             else -> 0
         }
         val bHit = if (c.recipe == Recipe.BASS_DROP) b.barTime(b.introEndBar) else entrySec + swapBars * b.barSec
@@ -555,32 +600,36 @@ object TransitionPlanner {
     }
 
     /** A skip: B must come in on A's bar [exitBar], planned at [nowSec]. */
-    private class Skip(val exitBar: Int, val nowSec: Double)
+    private class Skip(val exitBar: Int, val nowSec: Double, /** The mix is to last (nearly) as long as A does. */ val fill: Boolean = false)
 
     /** The overlap lengths to try for [recipe], in bars; a blend's come from its genre ([lengths]). */
-    private fun mixOptions(recipe: Recipe, beatmatched: Boolean, b: TrackInfo, entry: Int, lengths: BlendLength): List<Int> = when {
-        recipe.cut -> listOf(0)
+    private fun mixOptions(recipe: Recipe, beatmatched: Boolean, b: TrackInfo, entry: Int, lengths: BlendLength, timing: MixTiming): List<Int> = when {
+        recipe.cut -> timing.cutOverlaps(recipe, beatmatched)
         // Lead-in bars up to B's drop, plus the bar after it.
         recipe == Recipe.BASS_DROP -> listOf((b.introEndBar - entry).let { if (it == 8 || it == 16) it + 1 else 0 })
-        recipe == Recipe.VOCAL_SWAP -> listOf(12)
-        recipe == Recipe.ACAPELLA_MASHUP || recipe == Recipe.VOCAL_CARRY -> listOf(16)
-        recipe == Recipe.BREAKDOWN_SWAP -> listOf(8)
-        recipe == Recipe.WEAVE -> listOf(8)
+        recipe == Recipe.VOCAL_SWAP -> listOf(if (timing.length == MixLength.SHORT) 4 else 12)
+        recipe == Recipe.ACAPELLA_MASHUP || recipe == Recipe.VOCAL_CARRY -> listOf(if (timing.length == MixLength.SHORT) 8 else 16)
+        recipe == Recipe.BREAKDOWN_SWAP -> if (timing.long) listOf(16, 8) else listOf(8)
+        recipe == Recipe.WEAVE -> listOf(if (timing.long) timing.overlapBars else 8)
         // Different tempos can only overlap briefly.
-        !beatmatched -> listOf(4)
+        !beatmatched -> listOf(timing.looseBars, 4).distinct()
         recipe in GENRE_LENGTH_BLENDS || recipe == Recipe.LOOP_MIX -> lengths.options
         quietBars(b, entry) >= 16 -> listOf(12)
         else -> listOf(8)
     }
 
     /** Blends whose length follows the genre ([BlendLength]). */
-    private val GENRE_LENGTH_BLENDS = setOf(Recipe.BASS_SWAP_BLEND, Recipe.PHASER_BLEND, Recipe.FLANGER_BLEND, Recipe.FILTER_FADE, Recipe.LOFI_FADE)
+    private val GENRE_LENGTH_BLENDS = setOf(Recipe.BASS_SWAP_BLEND, Recipe.PHASER_BLEND, Recipe.FLANGER_BLEND, Recipe.FILTER_FADE, Recipe.LOFI_FADE, Recipe.FADE)
 
-    /** The genre's own blend length scores best; each halving or doubling away from it costs [LENGTH_WEIGHT]. */
+    /** The genre's own blend length scores best; each halving or doubling away from it costs [BlendLength.weight]. */
     private fun lengthScore(recipe: Recipe, mix: Int, lengths: BlendLength): Double =
-        if (recipe in GENRE_LENGTH_BLENDS && mix > 0) -LENGTH_WEIGHT * abs(ln(mix.toDouble() / lengths.target) / ln(2.0)) else 0.0
+        if (recipe in GENRE_LENGTH_BLENDS && mix > 0) -lengths.weight * abs(ln(mix.toDouble() / lengths.target) / ln(2.0)) else 0.0
 
-    private const val LENGTH_WEIGHT = 0.6
+    /** What a quick cut's score loses when long mixes are asked for. */
+    private const val LONG_QUICK_COST = 1.5
+
+    /** The longest run-up to B's drop. */
+    private const val LONG_DROP_SEC = 42.0
 
     /** Blends that deal with the two voices themselves. */
     private val VOICE_HANDLING = setOf(Recipe.VOCAL_SWAP, Recipe.ACAPELLA_MASHUP, Recipe.VOCAL_CARRY)
@@ -610,11 +659,9 @@ object TransitionPlanner {
         // 64 bars of house or techno) is the mix, not more of A: its overlap past 8 bars isn't
         // counted as A playing on.
         val handover = when {
-            recipe.cut -> exit
-            recipe == Recipe.VOCAL_SWAP -> exit + 6
-            recipe == Recipe.ACAPELLA_MASHUP || recipe == Recipe.VOCAL_CARRY -> exit + 8
+            recipe == Recipe.VOCAL_SWAP || recipe == Recipe.ACAPELLA_MASHUP || recipe == Recipe.VOCAL_CARRY -> exit + mix / 2
             recipe == Recipe.BASS_DROP -> exit + mix - 1
-            recipe == Recipe.BREAKDOWN_SWAP -> exit + 2
+            recipe == Recipe.BREAKDOWN_SWAP -> exit + mix / 4
             recipe == Recipe.WEAVE -> exit + mix
             else -> exit + min(mix / 2, 8)
         }
@@ -631,7 +678,7 @@ object TransitionPlanner {
             s += 0.8
         } else if (recipe == Recipe.BREAKDOWN_SWAP) {
             // Only over a real breakdown: eight or more open bars from where it starts.
-            if (exit !in a.dropBars || quietBars(a, exit) < 8) return Double.NEGATIVE_INFINITY
+            if (exit !in a.dropBars || quietBars(a, exit) < mix) return Double.NEGATIVE_INFINITY
             s += 0.6
         } else if (recipe == Recipe.SCRATCH_CUT && a.vocalIn(exit - 1, exit) >= 0.5) {
             // Scratching over a sung bar chops the vocal; only where A's last bar is instrumental.
@@ -654,16 +701,16 @@ object TransitionPlanner {
         return s
     }
 
-    private fun entryScore(b: TrackInfo, entry: Int, firstPhrase: Int, steadyEntry: Int?, recipe: Recipe, mix: Int): Double {
+    private fun entryScore(b: TrackInfo, entry: Int, firstPhrase: Int, steadyEntry: Int?, recipe: Recipe, mix: Int, longDrop: Boolean): Double {
         if (b.musicEndSec - b.barTime(entry) < MIN_B_REMAINING_SEC) return Double.NEGATIVE_INFINITY
         val atDrop = entry != firstPhrase
         val skipped = (b.barTime(entry) - b.barTime(firstPhrase)) / 60
         if (recipe == Recipe.BASS_DROP) {
             // Valid only when B's drop lands 8 or 16 bars after B starts.
-            // An 8-bar lead-in gets B going sooner than a 16-bar one.
+            // An 8-bar lead-in gets B going sooner than a 16-bar one; which is what long mixes are not about.
             return when (mix) {
-                9 -> 1.2
-                17 -> 0.4
+                9 -> if (longDrop) 0.4 else 1.2
+                17 -> if (longDrop) 1.2 else 0.4
                 else -> Double.NEGATIVE_INFINITY
             }
         }

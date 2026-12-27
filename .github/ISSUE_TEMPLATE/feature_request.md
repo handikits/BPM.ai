@@ -1,10 +1,10 @@
 ---
 name: Feature request
-about: An idea for FireTheDJ
+about: An idea for BPM.ai
 labels: enhancement
 ---
 
-**What would you like FireTheDJ to do?**
+**What would you like BPM.ai to do?**
 
 **Why? What does it make better at a party?**
 

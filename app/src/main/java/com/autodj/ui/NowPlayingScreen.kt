@@ -1,5 +1,9 @@
 package com.autodj.ui
 
+import androidx.compose.foundation.layout.heightIn
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -65,6 +69,9 @@ import androidx.compose.ui.unit.TextUnit
 
 @Composable
 fun NowPlayingScreen(
+    /** Opens the desk (tempo, the next song and mix) and Discover. */
+    onDesk: () -> Unit,
+    onDiscover: () -> Unit,
     state: EngineState,
     artwork: Map<String, String>,
     onToggle: () -> Unit,
@@ -85,6 +92,9 @@ fun NowPlayingScreen(
     liked: Boolean = false,
     onLike: () -> Unit = {},
     onDislike: () -> Unit = {},
+    sleep: com.autodj.dj.SleepTimer? = null,
+    /** Makes a song of the set the next one. */
+    queue: QueueActions = QueueActions(),
 ) {
     val deck = state.current
     val track = state.set.getOrNull(state.index)
@@ -98,7 +108,7 @@ fun NowPlayingScreen(
                 Box(Modifier.size(64.dp).glass(CircleShape), contentAlignment = Alignment.Center) { NoteGlyph(Glass.Muted) }
             }
             Text("Nothing playing yet", color = Glass.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 28.dp))
-            Text("Pick a crate and FireTheDJ takes it from there.", color = Glass.Muted, fontSize = 15.sp, lineHeight = 21.sp,
+            Text("Pick a crate and BPM.ai takes it from there.", color = Glass.Muted, fontSize = 15.sp, lineHeight = 21.sp,
                 textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
             Row(
                 Modifier.padding(top = 24.dp).height(52.dp).clip(CircleShape).background(Glass.Ember)
@@ -140,6 +150,7 @@ fun NowPlayingScreen(
                     fontSize = if (tablet) 15.sp else 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (state.canChangeVibe) Icon(Icons.Filled.KeyboardArrowDown, null, tint = Glass.Text, modifier = Modifier.size(16.dp))
             } }
+            if (sleep != null) SleepButton(sleep, if (tablet) 48.dp else 44.dp)
             GlassIconButton("Open the full-screen visualizer", size = if (tablet) 48.dp else 44.dp, onClick = onFullscreen) { ExpandGlyph(Glass.Text) }
             CastButton(rememberCasting(), diameter = if (tablet) 48.dp else 44.dp, onClick = onCast)
         }
@@ -255,10 +266,12 @@ fun NowPlayingScreen(
         } else {
             Text("AI in control", color = Glass.Muted, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 2.dp))
         }
+        if (state.waiting) Busy(if (state.next == null && state.set.size == state.index + 1) "Looking for more songs…" else "Waiting for the internet…")
+        DeskButtons(state, onDesk, onVibe, onDiscover, Modifier.padding(top = 6.dp))
     }
 
     var queueOpen by remember { mutableStateOf(false) }
-    if (queueOpen) QueueSheet(state, artwork) { queueOpen = false }
+    if (queueOpen) QueueSheet(state, artwork, queue) { queueOpen = false }
     if (tablet) {
         Column(Modifier.fillMaxSize().padding(start = 36.dp, end = 36.dp, top = 16.dp, bottom = 12.dp + LocalTabBarInset.current)) {
             header()
@@ -272,7 +285,7 @@ fun NowPlayingScreen(
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     UpNext(state, artwork, Modifier) { queueOpen = true }
-                    ComingUp(state, artwork, 3)
+                    ComingUp(state, artwork, queue, Modifier.heightIn(max = 230.dp))
                     SetProgress(state, compact = true)
                 }
             }
@@ -436,7 +449,7 @@ private fun DoubleLanes(state: EngineState, positionSec: Double, dropped: Boolea
     }
 }
 
-/** The next track and the transition FireTheDJ has planned; a tap opens the queue. */
+/** The next track and the transition BPM.ai has planned; a tap opens the queue. */
 @Composable
 private fun UpNext(state: EngineState, artwork: Map<String, String>, modifier: Modifier, onOpenQueue: () -> Unit) {
     val next = state.next
@@ -451,7 +464,7 @@ private fun UpNext(state: EngineState, artwork: Map<String, String>, modifier: M
             // The next track is chosen once this track's own tricks (a hook replay) are done.
             val more = state.set.size > state.index + 1
             Text(
-                if (more) "FireTheDJ picks the next track after the ${(state.trickNow ?: state.trickNext)?.lowercase() ?: "current trick"}" else "Last track of the set",
+                if (more) "BPM.ai picks the next track after the ${(state.trickNow ?: state.trickNext)?.lowercase() ?: "current trick"}" else "Last track of the set",
                 color = Glass.Muted,
                 fontSize = 14.sp,
             )
@@ -471,10 +484,11 @@ private fun UpNext(state: EngineState, artwork: Map<String, String>, modifier: M
             if (recipe != null && (state.secondsToMix != null || state.mixing)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(recipe, color = Glass.OnAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false).clip(CircleShape).background(Glass.Ember).padding(horizontal = 8.dp, vertical = 2.dp))
+                        modifier = Modifier.clip(CircleShape).background(Glass.Ember).padding(horizontal = 8.dp, vertical = 2.dp))
                     Text(
                         if (state.mixing) (if (state.doubleCue != null) "playing together" else "mixing now") else "in ${formatTime(state.secondsToMix ?: 0.0)}" + state.tempoChange?.let { " · $it" }.orEmpty(),
-                        color = Glass.EmberText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        color = Glass.EmberText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
             } else {
@@ -489,39 +503,39 @@ private fun UpNext(state: EngineState, artwork: Map<String, String>, modifier: M
 }
 
 /**
- * The set as it stands: the song playing, the next one and its mix, the planned order (which
- * can change as FireTheDJ re-picks after each mix) and what already played. It shows, it doesn't edit.
+ * The set as it stands: the song playing, the songs to come, which can be moved, taken out or tapped to
+ * play next, and what already played; tapping one of those makes it the next one.
  */
 @Composable
-private fun QueueSheet(state: EngineState, artwork: Map<String, String>, onClose: () -> Unit) {
+private fun QueueSheet(state: EngineState, artwork: Map<String, String>, queue: QueueActions, onClose: () -> Unit) {
     val set = state.set
     val now = state.current?.positionSec ?: 0.0
     val left = (set.drop(state.index).sumOf { it.durationSec } - now).coerceAtLeast(0.0)
     GlassSheet(onClose) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(state.crate ?: "Your set", color = Glass.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Column {
+            Text(state.crate ?: "Your set", color = Glass.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (set.isNotEmpty()) Text("song ${state.index + 1} of ${set.size} · ${(left / 60).roundToInt()} min left", color = Glass.Muted, fontSize = 13.sp)
         }
+        val songs = rememberSongsToCome(state, queue)
+        SongButtons(queue, songs.nextReason)
+        ChangingSongs(queue)
         val current = set.getOrNull(state.index)
-        val next = state.next ?: set.getOrNull(state.index + 1)
-        val planned = set.drop(state.index + 1).filter { it !== next }
         val played = set.take(state.index).reversed()
-        LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        LazyColumn(Modifier.weight(1f, fill = false), state = songs.list, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (current != null) {
                 item { QueueLabel("Now playing") }
                 item { QueueRow(current, artwork, Glass.Ember.copy(alpha = 0.16f), Glass.Ember.copy(alpha = 0.5f)) }
             }
-            if (next != null) {
+            if (songs.shown.isNotEmpty()) {
                 val mix = state.recipe?.let { r -> " · $r" + state.secondsToMix?.let { " in ${formatTime(it)}" }.orEmpty() }.orEmpty()
-                item { QueueLabel("Up next$mix") }
-                item { QueueRow(next, artwork, Glass.Fill, null, state.tempoChange) }
+                item { QueueLabel("Coming up$mix") }
+                item { Text("Tap to play next. Drag the lines to move a song.", color = Glass.Muted, fontSize = 12.sp) }
+                songsToCome(songs, artwork)
             }
-            if (planned.isNotEmpty()) item { QueueLabel("Planned order · may change") }
-            itemsIndexed(planned, key = { i, t -> "p$i${t.uri}" }) { _, t -> QueueRow(t, artwork) }
             if (played.isNotEmpty()) item { QueueLabel("Played") }
-            itemsIndexed(played, key = { i, t -> "d$i${t.uri}" }) { _, t -> QueueRow(t, artwork, dim = true) }
+            itemsIndexed(played, key = { i, t -> "d$i${t.uri}" }) { _, t -> QueueRow(t, artwork, dim = true, onClick = { songs.playNext(t) }) }
         }
+        queue.note?.invoke()
     }
 }
 
@@ -538,11 +552,13 @@ private fun QueueRow(
     edge: Color? = null,
     extra: String? = null,
     dim: Boolean = false,
+    onClick: (() -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(14.dp)
     Row(
         Modifier.fillMaxWidth().alpha(if (dim) 0.45f else 1f).clip(shape).background(fill)
             .then(if (edge != null) Modifier.border(1.dp, edge, shape) else Modifier)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClickLabel = "Play next", onClick = onClick) else Modifier)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

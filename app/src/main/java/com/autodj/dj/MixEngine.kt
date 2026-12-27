@@ -106,6 +106,8 @@ data class EngineState(
     val current: DeckState? = null,
     val incoming: DeckState? = null,
     val next: TrackInfo? = null,
+    /** Silent for now: waiting for the connection, or for more songs. */
+    val waiting: Boolean = false,
     val recipe: String? = null,
     val transition: String? = null,
     /** Seconds until the transition's first effect. */
@@ -152,6 +154,19 @@ data class EngineState(
     val doubleDropSec: Double? = null,
     /** During a Double start: when the first song is gone, in its own time. */
     val doubleEndSec: Double? = null,
+    /** The listener's tempo over the mix's own: 1.05 = 5% faster. */
+    val tempoTrim: Double = 1.0,
+    /** The coming mix's kind, and the kind the listener asked for (they differ when these songs have no room for it). */
+    val nextRecipe: Recipe? = null,
+    val askedRecipe: Recipe? = null,
+    /** Whether a new choice of next song or mix still changes the coming mix; after it, the one following. */
+    val canChooseNext: Boolean = false,
+    /** The song the listener lined up behind [next]. */
+    val afterNext: TrackInfo? = null,
+    /** The listener asked for [next] themselves. */
+    val nextChosen: Boolean = false,
+    /** [next] can finish a line of the song playing. */
+    val nextSharesLyric: Boolean = false,
 )
 
 /** What a Change the vibe choice would make: the [songs] that fit of [total] left, and the song it would play [next]. */
@@ -173,11 +188,31 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
 
     private val appContext = context.applicationContext
     private val plays = PlayHistory(appContext)
+    private val awake = StayAwake(appContext)
+
+    /** When the decks last went silent for want of a connection or of songs, or 0; and songs that failed one after another. */
+    private var silentSince = 0L
+    private var failedInARow = 0
+
+    /** Whether more songs are being looked for: then the set waits at its end for them, a while. */
+    var moreComing: () -> Boolean = { false }
+
+    /** Only paused by a call or another app, and plays on after it. */
+    val interrupted get() = paused && resumeOnFocus
+
+    val isRehearsing get() = rehearsing
+
+    /** Songs the listener asked for by name: they say more about their taste than what the DJ picked. */
+    private val asked = HashSet<String>()
+
+    /** A song, and the one after it that can finish one of its lines. */
+    private var sharedLyric: Pair<String, String>? = null
     private var setStartedAt = 0L
     /** How long the song on the main deck has been heard, leaving out pauses. A mix's overlap counts once, for the outgoing song. */
     private var heardMs = 0L
 
-    private val decks = arrayOf(Deck(context), Deck(context))
+    private val equalizers = EqualizerLink(context)
+    private val decks = arrayOf(Deck(context, equalizers.session), Deck(context, equalizers.session))
 
     init {
         // The TV has lyrics for word play only: a vocal tease leans on stems, which a TV can't separate.
@@ -193,6 +228,15 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
      * of picking as it goes. Empty for every other set, and once the listener changes its course.
      */
     private var planned: List<TrackInfo> = emptyList()
+
+    /** [planned] is the listener's own order (see [arrange]): kept until its songs have played or the vibe is changed. */
+    private var byHand = false
+
+    /** Songs the listener took out of this set: only they can bring one back. */
+    private val removed = HashSet<String>()
+
+    /** Changes to the order that wait for a moment the decks can take them. */
+    private val edits = ArrayDeque<() -> Unit>()
     private var setSize = 0
 
     /** The set's energy arc (calm opening, build, peak, release, finale); null for a set too short for one. */
@@ -211,6 +255,40 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
     private var queueJob: Job? = null
     private var vibeAsked: AskedVibe? = null
     private var next: TrackInfo? = null
+
+    /** A song the listener wants next, waiting for the control loop; and one that comes after [next], when that was too late to change. */
+    private var nextAsked: TrackInfo? = null
+    private var after: TrackInfo? = null
+
+    /** The kind of mix the listener wants next, whether it is still to be planned in, and whether it is for the mix after the coming one. */
+    private var mixAsked: Recipe? = null
+    private var mixAskedNow = false
+    private var mixAskedLate = false
+
+    /** How far songs are pushed in tempo (0.04 = 4%); null leaves it to the DJ. */
+    var tempoPush: Double? = null
+        set(value) {
+            field = value?.coerceIn(0.0, MAX_PUSH)
+            if (value != null) relabelPush()
+        }
+    private var push: Push? = null
+
+    /** How long mixes take. Takes effect from the next mix planned. */
+    var mixLength = MixLength.NORMAL
+        set(value) {
+            if (field == value) return
+            field = value
+            mixAskedNow = true
+        }
+
+    /** Songs whose beats can't be matched get a plain fade. Takes effect from the next mix planned. */
+    var fadeMismatch = false
+        set(value) {
+            if (field == value) return
+            field = value
+            mixAskedNow = true
+        }
+    private var trim = 1.0
     /** Played + now + the order the rest would play in; recomputed only when the queue moves. */
     private var queue: List<TrackInfo> = emptyList()
     private var crate: String? = null
@@ -274,6 +352,8 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
     private var ticks = 0
     private var lastLoggedBeat = -1
     private var loop: Job? = null
+    /** Pauses the set by itself. It lasts from set to set, until the listener stops one. */
+    val sleep = SleepTimer()
     /** Paused because another app took the audio for a moment; plays again when it's back. */
     private var resumeOnFocus = false
 
@@ -347,12 +427,14 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
 
     /**
      * Plays [tracks] in an order the engine decides as it goes, or exactly as listed when [inOrder].
-     * [crate] is a label for the UI.
+     * [first] opens the set. [crate] is a label for the UI. Songs [keep] turns down (a tempo out of range) wait on the side for Change the vibe.
      */
-    fun start(tracks: List<TrackInfo>, crate: String, mode: MixMode = MixMode.SMOOTH, energy: SetEnergy = SetEnergy.PLANNED, inOrder: Boolean = false) {
+    fun start(tracks: List<TrackInfo>, crate: String, mode: MixMode = MixMode.SMOOTH, energy: SetEnergy = SetEnergy.PLANNED, inOrder: Boolean = false, keep: (TrackInfo) -> Boolean = { true }, first: TrackInfo? = null) {
+        val timer = sleep.state.value?.takeIf { it.endsAt != null }
         stop()
         StemJobs.newSet()
         if (tracks.isEmpty()) return
+        sleep.set(timer)
         this.crate = crate
         setStartedAt = System.currentTimeMillis()
         // A one-genre set is styled by its genre; "All genres" styles each mix by the incoming song.
@@ -361,15 +443,17 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         shape = SetShape.forSet(tracks)
         skippedRun.clear()
         this.energy = energy
+        vibeKeep = keep
         // Ranked against the whole crate, so the left-out songs can return with a later vibe.
-        val playing = if (energy == SetEnergy.BANGERS) SetShape.bangersOf(tracks) else tracks
+        val playing = tracks.filter { fits(it, energy, keep) }.ifEmpty { tracks }
         sidelined.addAll(tracks - playing.toSet())
         setSize = playing.size
         // Two songs at the same tempo open together when a pair fits (the Double start).
         if (inOrder) planned = playing
-        val double = if (playing.size < 2) null else if (inOrder) DoubleStart.pair(playing[0], playing[1]) else DoubleStart.find(playing, playing)
+        val double = if (playing.size < 2 || energy.calm || first != null) null else if (inOrder) DoubleStart.pair(playing[0], playing[1]) else DoubleStart.find(playing, playing)
         if (double == null && !inOrder && playing.size >= 2) Log.i(TAG, "double start: no pair · ${DoubleStart.whyNot(playing, playing)}")
-        val opener = double?.a ?: planned.firstOrNull() ?: SetPlanner.opener(playing, shape = shape)
+        first?.let { asked += it.uri }
+        val opener = double?.a ?: first ?: planned.firstOrNull() ?: SetPlanner.opener(playing, shape = shape, energy = energy)
         remaining.addAll(playing - opener)
         main = 0
         masterBpm = opener.bpm
@@ -418,6 +502,12 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
     }
 
     private fun runLoop() {
+        sleep.expire(SystemClock.elapsedRealtime())
+        silentSince = 0
+        failedInARow = 0
+        awake.hold(!paused)
+        if (!rehearsing) LastStop.playing(appContext, !paused)
+        if (!paused) equalizers.open()
         loop = scope.launch {
             var last = android.os.SystemClock.elapsedRealtime()
             while (isActive) {
@@ -477,11 +567,214 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         fullSongAsked = true
     }
 
+    /** Runs the whole set faster or slower, keys kept, from now until it is changed or the set ends. */
+    fun setTempo(by: Double) {
+        trim = by.coerceIn(1 - MAX_TRIM, 1 + MAX_TRIM)
+        decks.forEach { it.trim = trim }
+        if (loop != null) publish()
+    }
+
+    /**
+     * Makes [t] the next song, whether or not it is in the set. Once the mix into the song lined up has
+     * begun, [t] follows that one instead. False when no set plays or [t] is the song playing.
+     */
+    fun playNext(t: TrackInfo): Boolean {
+        if (loop == null || rehearsing || decks[main].track?.uri == t.uri) return false
+        nextAsked = t
+        asked += t.uri
+        return true
+    }
+
+    /**
+     * Puts the songs to come in the listener's own [order], one not in the set yet or any more included. Songs
+     * [order] leaves out follow it. Once the mix into the next song has begun, that one stays first.
+     */
+    fun arrange(order: List<TrackInfo>) = edit {
+        removed -= order.map { it.uri }.toSet()
+        applyOrder(order)
+    }
+
+    /** Takes [t] out of the songs to come; it doesn't come back by itself. Not once the mix into it has begun. */
+    fun remove(t: TrackInfo) = edit {
+        if (next?.uri == t.uri && mixBegun(decks[main].positionSec)) return@edit
+        // What's left keeps the order it is shown in.
+        val order = queue.drop(played.size + 1).filter { it.uri != t.uri }
+        removed += t.uri
+        remaining.removeAll { it.uri == t.uri }
+        sidelined.removeAll { it.uri == t.uri }
+        applyOrder(order)
+        Log.i(TAG, "removed from the set: \"${t.title}\"")
+    }
+
+    /**
+     * Other songs to come: [order] takes the place of all of them, but for one the mix has begun into. The set
+     * goes on under the name [crate], and only songs [keep] takes join it from now on.
+     */
+    fun changeSongs(order: List<TrackInfo>, crate: String, keep: (TrackInfo) -> Boolean) = edit {
+        val locked = next?.takeIf { mixBegun(decks[main].positionSec) }
+        remaining.clear()
+        sidelined.clear()
+        locked?.let { remaining += it }
+        skippedRun.clear()
+        vibeAsked = null
+        vibeKeep = keep
+        this.crate = crate
+        styleFamily = crate.substringAfterLast(" · ").takeIf { it in Genres.families }
+        removed -= order.map { it.uri }.toSet()
+        applyOrder(order)
+    }
+
+    /** Which songs may join the playing set by themselves. */
+    fun joining(): (TrackInfo) -> Boolean = vibeKeep
+
+    /** Whether the listener took this song out of the playing set. */
+    fun isRemoved(uri: String) = uri in removed
+
+    /** Makes [change] now, or as soon as the second deck is free. */
+    private fun edit(change: () -> Unit) {
+        if (loop == null || rehearsing) return
+        if (doubleJob != null || replayState == ReplayState.PLAYING) edits += change else change()
+    }
+
+    private fun applyOrder(order: List<TrackInfo>) {
+        val a = decks[main]
+        val ta = a.track ?: return
+        val posA = a.positionSec
+        // An earlier "play next" not acted on yet would undo this order.
+        nextAsked = null
+        val locked = next?.takeIf { mixBegun(posA) }
+        val songs = SetOrder.arranged(order, remaining + sidelined, (played + ta).mapTo(HashSet()) { it.uri }, locked)
+        val fresh = songs.filter { it !in remaining }
+        remaining.addAll(fresh)
+        if (fresh.any { it !in sidelined }) shape = SetShape.forSet(played + ta + remaining + sidelined)
+        sidelined.removeAll(fresh.toSet())
+        setSize = played.size + 1 + remaining.size
+        planned = songs
+        byHand = songs.isNotEmpty()
+        after = null
+        if (songs.firstOrNull()?.uri != next?.uri) {
+            next = songs.firstOrNull()
+            // Nothing to skip to.
+            if (next == null) skipAsked = 0
+            unplan(a, decks[1 - main], ta, posA)
+        }
+        Log.i(TAG, "order by hand: ${songs.take(4).joinToString { "\"${it.title}\"" }}, ${songs.size} songs")
+        refreshQueue(ta)
+        publish()
+    }
+
+    /** Asks for the coming mix to be a [r], or (null) for the DJ to choose again. */
+    fun chooseMix(r: Recipe?) {
+        if (loop == null || rehearsing) return
+        mixAsked = r
+        mixAskedNow = true
+        mixAskedLate = false
+        publish()
+    }
+
+    /** The kinds of mix these two songs have room for from here. Called on the main thread; works off it. */
+    suspend fun mixChoices(): List<Recipe> {
+        val a = decks[main]
+        val ta = a.track ?: return emptyList()
+        val tb = next ?: return emptyList()
+        val pos = a.positionSec
+        val pitch = a.pitchSemis
+        val from = mainEntryBar
+        val past = history.toList()
+        val length = mixLength
+        return withContext(Dispatchers.Default) {
+            Recipe.entries.filter { r ->
+                TransitionPlanner.asAsked(r, ta, pitch, tb) { TransitionPlanner.plan(ta, from, pos, tb, past, it, pitch, mode, null, wordPlayLyrics, styleFamily, length = length) } != null
+            }
+        }
+    }
+
+    /** Too late to change the coming mix: it has begun, or A is already easing to B's tempo. */
+    private fun mixBegun(posA: Double): Boolean {
+        val p = plan ?: return started
+        return started || p.recipe == Recipe.DOUBLE_START || posA >= minOf(p.startSec, p.exitSec, p.aSpeedRamp?.start ?: Double.MAX_VALUE)
+    }
+
+    /** The mix out of [ta]: the kind the listener asked for if the songs have room for it, else the DJ's own choice. */
+    private fun planMix(ta: TrackInfo, posA: Double, nx: TrackInfo, aPitchSemis: Int, exitAt: Int? = null): Transition {
+        fun make(forced: Recipe?) = TransitionPlanner.plan(
+            ta, mainEntryBar, posA, nx, history, forced, aPitchSemis = aPitchSemis, mode = mode, random = Random.Default,
+            lyrics = wordPlayLyrics, styleFamily = styleFamily, exitAt = exitAt, fadeMismatch = fadeMismatch, length = mixLength,
+        )
+        val asked = mixAsked.takeIf { !mixAskedLate } ?: return make(null)
+        return TransitionPlanner.asAsked(asked, ta, aPitchSemis, nx) { make(it) } ?: make(null)
+    }
+
+    /** Takes back the mix planned out of [ta], for the control loop to plan again; a skip or a full song asked for still counts. */
+    private fun unplan(a: Deck, b: Deck, ta: TrackInfo, posA: Double) {
+        if (loaded) {
+            b.unload()
+            loaded = false
+        }
+        val had = plan != null
+        plan = null
+        perf?.let { a.plan = performancePlan(ta, it) }
+        if (skipAsked > 0) skipDone = 0
+        val nx = next
+        if (fullSong && had && nx != null) {
+            adoptPlan(a, ta, nx, posA, planFullSong(a, ta, nx, posA))
+        }
+    }
+
+    private fun applyNext(t: TrackInfo, a: Deck, b: Deck, ta: TrackInfo, posA: Double) {
+        nextAsked = null
+        removed -= t.uri
+        if (t.uri == next?.uri) {
+            after = null
+            return
+        }
+        val known = (remaining + sidelined).firstOrNull { it.uri == t.uri }
+        val song = known ?: t
+        sidelined.remove(song)
+        if (song !in remaining) {
+            remaining += song
+            setSize++
+            if (known == null) shape = SetShape.forSet(played + ta + remaining + sidelined)
+        }
+        if (next != null && mixBegun(posA)) {
+            after = song
+        } else {
+            after = null
+            next = song
+            unplan(a, b, ta, posA)
+        }
+        Log.i(TAG, "asked for next: \"${song.title}\"${if (after != null) ", after the mix under way" else ""}")
+        refreshQueue(ta)
+    }
+
+    /** The tempo push's own label, for the distance in force. */
+    private fun relabelPush() {
+        val by = tempoPush ?: return
+        perf = perf?.let { p ->
+            Performance(p.events, p.speed, p.replay, p.tricks.mapNotNull {
+                if (!it.label.startsWith("Tempo push")) it else if (by < 0.005) null else Trick("Tempo push +${"%.1f".format(by * 100)}%", it.startSec, it.endSec)
+            }, p.targetSpeed, p.keyLiftSec, p.push)
+        }
+    }
+
+    private fun planFullSong(a: Deck, ta: TrackInfo, nx: TrackInfo, posA: Double) = TransitionPlanner.planFullSong(
+        ta, mainEntryBar, posA, nx, history, aPitchSemis = a.pitchSemis, mode = mode, random = Random.Default,
+        lyrics = wordPlayLyrics, styleFamily = styleFamily, fadeMismatch = fadeMismatch, length = mixLength,
+    )
+
     private fun setPaused(p: Boolean) {
         if (p == paused) return
         paused = p
+        silentSince = 0
+        awake.hold(!p)
+        if (!rehearsing) LastStop.playing(appContext, !p)
+        if (!p) equalizers.open()
         val a = decks[main]
         val b = decks[1 - main]
+        if (!p) {
+            sleep.expire(SystemClock.elapsedRealtime())
+            decks.forEach { it.volume = 1f }
+        }
         if (paused) {
             a.player.pause()
             b.player.pause()
@@ -496,6 +789,13 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         logHeard(decks[main].track)
         loop?.cancel()
         loop = null
+        awake.hold(false)
+        sleep.set(null)
+        decks.forEach { it.volume = 1f }
+        equalizers.close()
+        LastStop.playing(appContext, false)
+        silentSince = 0
+        asked.clear()
         doubleJob?.cancel()
         doubleJob = null
         decks.forEach { it.unload() }
@@ -513,6 +813,9 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         played.clear()
         remaining.clear()
         planned = emptyList()
+        byHand = false
+        removed.clear()
+        edits.clear()
         next = null
         queue = emptyList()
         loaded = false
@@ -524,6 +827,14 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         energy = SetEnergy.PLANNED
         vibeKeep = { true }
         vibeAsked = null
+        nextAsked = null
+        after = null
+        mixAsked = null
+        mixAskedNow = false
+        mixAskedLate = false
+        push = null
+        trim = 1.0
+        decks.forEach { it.trim = 1.0 }
         queueJob?.cancel()
         _state.value = EngineState()
     }
@@ -597,9 +908,10 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         // A hook replay is a treat: never on two tracks in a row.
         // A roll build into a drop on every other song only: on every song it soon sounds like a habit.
         showpieceNext = !showpieceNext
-        val p = if (rehearsing) Performance(emptyList(), Lane(emptyList(), 1f), null, emptyList(), 1.0) else Performer.plan(t, entryBar, deck.speed, masterBpm, allowReplay = perf?.replay == null, mode = mode, lyrics = wordPlayLyrics(t), showpiece = showpieceNext, allowCut = !hadCut)
+        val p = if (rehearsing) Performance(emptyList(), Lane(emptyList(), 1f), null, emptyList(), 1.0) else Performer.plan(t, entryBar, deck.speed, masterBpm, allowReplay = perf?.replay == null, mode = mode, lyrics = wordPlayLyrics(t), showpiece = showpieceNext, allowCut = !hadCut, calm = energy.calm, pushBy = tempoPush)
         hadCut = p.tricks.any { it.label == "One-beat cut" }
         perf = p
+        push = p.push
         Log.i(TAG, "track \"${t.title}\" from bar $entryBar · tricks: ${p.tricks.joinToString { "${it.label} @${formatSec(it.startSec)}" }.ifEmpty { "none" }}")
         replayState = if (p.replay != null) ReplayState.PENDING else ReplayState.DONE
         lifted = p.keyLiftSec == null
@@ -631,7 +943,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
                 acc
             }
         for ((from, to) in spans) {
-            val neededIn = (from - pos) / deck.speed
+            val neededIn = (from - pos) / deck.rate
             if (neededIn < STEM_TRICK_MIN_LEAD_SEC) continue
             StemJobs.request(appContext, t.uri, t.title, from, to, neededIn, mix = false)
         }
@@ -664,17 +976,29 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
 
         val posA = a.positionSec
         val aEnded = a.player.playbackState == Player.STATE_ENDED
+        if (sleepNow(a, ta, posA)) return
 
         // 0. Decide what plays next as soon as a track starts, so the listener can see it; the
         //    transition itself is planned once the track's own tricks (a hook replay) are done.
         vibeAsked?.let { if (replayState != ReplayState.PLAYING) applyVibe(it, a, b, ta, posA) }
+        nextAsked?.let { if (replayState != ReplayState.PLAYING) applyNext(it, a, b, ta, posA) }
+        while (edits.isNotEmpty() && replayState != ReplayState.PLAYING) edits.removeFirst()()
+        if (mixAskedNow && replayState != ReplayState.PLAYING) {
+            mixAskedNow = false
+            if (plan != null) {
+                if (mixBegun(posA)) mixAskedLate = mixAsked != null else unplan(a, b, ta, posA)
+            }
+        }
         if (next == null && remaining.isNotEmpty()) {
             // The next track plays this far through the set (the opener is the first of setSize).
             val progress = (played.size + 1).toDouble() / maxOf(1, setSize - 1)
-            val avoid = skippedRun.takeIf { it.size >= SetPlanner.SKIPS_TO_CHANGE }.orEmpty().toList()
+            // An order the listener made themselves is what they want, skips or not.
+            val own = byHand && planned.any { it in remaining }
+            val avoid = skippedRun.takeIf { it.size >= SetPlanner.SKIPS_TO_CHANGE && !own }.orEmpty().toList()
             // Three skips in a row: the plan isn't working for the room either.
             if (avoid.isNotEmpty()) planned = emptyList()
-            next = planned.firstOrNull { it in remaining } ?: SetPlanner.pickNext(ta, remaining, Random.Default, wordPlayLyrics, shape, progress, java.time.LocalTime.now().hour, avoid, energy)
+            next = after?.takeIf { it in remaining } ?: planned.firstOrNull { it in remaining } ?: SetPlanner.pickNext(ta, remaining, Random.Default, wordPlayLyrics, shape, progress, java.time.LocalTime.now().hour, avoid, energy, LearnedTaste::of)
+            after = null
             if (avoid.isNotEmpty()) {
                 Log.i(TAG, "${avoid.size} skips in a row: changing course to \"${next?.title}\"")
                 skippedRun.clear()
@@ -682,10 +1006,12 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
             next?.let { nx ->
                 val mine = wordPlayLyrics(ta)
                 val theirs = wordPlayLyrics(nx)
+                val shares = WordPlay.sharedWords(mine, ta.beatSec, theirs, nx.durationSec) > 0
+                sharedLyric = if (shares) ta.uri to nx.uri else null
                 Log.i(TAG, "next \"${nx.title}\": " + when {
                     mine == null -> "no lyrics for the playing song"
                     theirs == null -> "no lyrics for it"
-                    WordPlay.sharedWords(mine, ta.beatSec, theirs, nx.durationSec) > 0 -> "can finish a line of the playing song"
+                    shares -> "can finish a line of the playing song"
                     else -> "no line to finish"
                 })
             }
@@ -714,12 +1040,17 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
             }
         }
 
+        // Songs that came in after the last one was over: there is nothing left to mix out of.
+        if (aEnded && plan == null && remaining.isNotEmpty()) {
+            silentSince = 0
+            skipAhead(a, b, ta)
+            return publish()
+        }
+
         // 2. As soon as the track's own tricks allow, decide what follows it and how.
         if (plan == null && remaining.isNotEmpty()) {
             val chosen = next!!
-            plan = TransitionPlanner.plan(
-                ta, mainEntryBar, posA, chosen, history, aPitchSemis = a.pitchSemis + if (lifted) 0 else 1, mode = mode, random = Random.Default, lyrics = wordPlayLyrics, styleFamily = styleFamily,
-            )
+            plan = planMix(ta, posA, chosen, a.pitchSemis + if (lifted) 0 else 1)
                 .also {
                     a.plan = mergedPlan(ta, perf, it)
                     // The line B finishes is heard in A's own key: no lift on the way there.
@@ -742,7 +1073,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
             if (!loaded && posA >= min(p.startSec, p.exitSec) - PRELOAD_SEC) {
                 val speedB = p.speedForB(ta, next, a.speed)
                 // A mix planned late (a skip) gets the run-up there is still time for.
-                val time = ((p.exitSec - posA) / a.speed - LOAD_SEC).coerceAtLeast(0.0) * speedB
+                val time = ((p.exitSec - posA) / a.rate - LOAD_SEC).coerceAtLeast(0.0) * speedB * trim
                 leadSec = min(silentLead(p.bPlan, p.entrySec), time)
                 b.load(next, p.entrySec - leadSec, speedB, p.bPlan, p.bPitchSemis)
                 loaded = true
@@ -784,6 +1115,8 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
             else if (posA >= p.startSec) logCrossfade(a, b, p, posA)
         } else if (aEnded || (ta.musicEndSec < ta.durationSec && posA >= ta.musicEndSec)) {
             // The set's last song is over, or only its talking outro is left.
+            if (!rehearsing && moreComing() && silentFor() < MORE_WAIT_MS) return publish()
+            if (!rehearsing) LastStop.note(appContext, "The set ran out of songs")
             stop()
             return
         } else {
@@ -793,31 +1126,76 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         if (++ticks % PUBLISH_EVERY == 0) publish()
     }
 
+    /** The sleep timer: turns the set down as its time nears, and pauses it then. True when it did. */
+    private fun sleepNow(a: Deck, ta: TrackInfo, posA: Double): Boolean {
+        val p = plan
+        val end = p?.startSec ?: min(ta.musicEndSec, ta.durationSec)
+        val left = if (replayState == ReplayState.PLAYING) null else (end - posA) / a.rate
+        val volume = sleep.step(SystemClock.elapsedRealtime(), left, mixing = started || (p != null && posA >= p.startSec))
+        if (volume != null) {
+            decks.forEach { it.volume = volume }
+            return false
+        }
+        Log.i(TAG, "sleep timer: paused \"${ta.title}\" at ${formatSec(posA)}")
+        setPaused(true)
+        return true
+    }
+
+    /** How long the set has been silent, counted from the first time this is asked. */
+    private fun silentFor(): Long {
+        val now = SystemClock.elapsedRealtime()
+        if (silentSince == 0L) silentSince = now
+        return now - silentSince
+    }
+
     /**
      * A deck that failed (a source or decoder error) or stopped moving while it should play
      * would otherwise leave the set "playing" in silence for good. It is opened again where it
-     * was, once; if it fails again the set moves on: past a broken incoming track (the playing
-     * one carries on), or out of a broken playing track straight into the next one.
+     * was. A file gets one more try; a song from the internet several, further and further apart,
+     * and as long as it takes while there is no connection: a tunnel mustn't use up the set.
+     * Given up, the set moves on: past a broken incoming track (the playing one carries on), or
+     * out of a broken playing track straight into the next one.
      * True when it changed the decks, so this tick stops there.
      */
     private fun rescue(a: Deck, b: Deck, ta: TrackInfo): Boolean {
         val now = SystemClock.uptimeMillis()
         val bLive = started || replayState == ReplayState.PLAYING
-        val bWhy = b.error ?: if (bLive && b.stuckMs(now) > STALL_MS) "stuck at ${formatSec(b.positionSec)}" else null
+        val bWhy = b.trouble(now, bLive)
         if (b.track != null && bWhy != null && (loaded || replayState != ReplayState.DONE)) {
-            Log.w(TAG, "incoming \"${b.track?.title}\" failed: $bWhy")
-            if (b.retries < 1) {
-                b.retry()
+            val connected = online(appContext)
+            if (!b.mayRetry(now, connected)) return false
+            Log.w(TAG, "incoming \"${b.track?.title}\" failed: $bWhy (try ${b.retries + 1})")
+            if (!Patience.giveUp(b.streamed, connected, b.faults, failedInARow)) {
+                b.retry(connected)
                 return false
             }
+            failedInARow++
             dropIncoming(a, b, ta)
             return true
         }
-        val aWhy = a.error ?: if (a.stuckMs(now) > STALL_MS) "stuck at ${formatSec(a.positionSec)}" else null
-        if (aWhy == null) return false
-        Log.w(TAG, "playing \"${ta.title}\" failed: $aWhy")
-        if (a.retries < 1) {
-            a.retry()
+        val aWhy = a.trouble(now, true)
+        if (aWhy == null) {
+            if (a.player.isPlaying) {
+                silentSince = 0
+                if (a.settled) failedInARow = 0
+            }
+            return false
+        }
+        if (silentFor() > Patience.LONGEST_WAIT_MS) {
+            LastStop.note(appContext, "There was no internet connection for half an hour")
+            setPaused(true)
+            return true
+        }
+        val connected = online(appContext)
+        if (!a.mayRetry(now, connected)) return false
+        Log.w(TAG, "playing \"${ta.title}\" failed: $aWhy (try ${a.retries + 1}, ${if (connected) "online" else "offline"})")
+        // Offline, a song that is on the phone needn't wait.
+        val stored = if (connected || started || !a.streamed || a.retries < 2) null else remaining.firstOrNull { !a.isStreamed(it) }
+        if (stored != null) {
+            if (loaded) b.unload()
+            next = stored
+        } else if (!Patience.giveUp(a.streamed, connected, a.faults, failedInARow)) {
+            a.retry(connected)
             return false
         }
         val p = plan
@@ -826,6 +1204,8 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
             finishTransition(p)
             return true
         }
+        failedInARow++
+        if (next == null && remaining.isEmpty()) LastStop.note(appContext, "“${ta.title}” couldn't be played, and no song was left")
         skipAhead(a, b, ta)
         return true
     }
@@ -853,10 +1233,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         fullSong = false
         keptPerf = null
         dropTricksAhead(ta, posA)
-        val tr = TransitionPlanner.plan(
-            ta, mainEntryBar, posA, nx, history, aPitchSemis = a.pitchSemis, mode = mode, random = Random.Default,
-            lyrics = wordPlayLyrics, styleFamily = styleFamily, exitAt = exit,
-        )
+        val tr = planMix(ta, posA, nx, a.pitchSemis, exitAt = exit)
         adoptPlan(a, ta, nx, posA, tr)
         Log.i(
             TAG,
@@ -870,6 +1247,8 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         replayState = ReplayState.DONE
         loaded = false
         lifted = true
+        // A push still to come goes too; one under way holds where it gets to.
+        if ((push?.startSec ?: 0.0) > posA + ta.barSec) push = null
         perf = perf?.let { p ->
             Performance(
                 p.events.filter { it.start <= posA }, p.speed.until(posA + ta.barSec), null,
@@ -902,7 +1281,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         return withContext(Dispatchers.Default) {
             val songs = pool.filter { fits(it, energy, keep, ranks) }
             val progress = (heard + 1).toDouble() / maxOf(1, heard + songs.size)
-            val next = settled ?: ta?.let { SetPlanner.pickNext(it, songs, null, wordPlayLyrics, ranks, progress, hour, energy = energy) }
+            val next = settled ?: ta?.let { SetPlanner.pickNext(it, songs, null, wordPlayLyrics, ranks, progress, hour, energy = energy, liking = LearnedTaste::of) }
             VibePreview(songs, pool.size, next)
         }
     }
@@ -923,6 +1302,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
     private fun applyVibe(asked: AskedVibe, a: Deck, b: Deck, ta: TrackInfo, posA: Double) {
         vibeAsked = null
         planned = emptyList()
+        byHand = false
         energy = asked.energy
         mode = asked.mode
         vibeKeep = asked.keep
@@ -964,7 +1344,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         val wanted = energy
         val hour = java.time.LocalTime.now().hour
         queueJob = scope.launch {
-            val order = withContext(Dispatchers.Default) { SetPlanner.upcoming(from, rest, ranks, at, size, hour, wanted) }
+            val order = withContext(Dispatchers.Default) { SetPlanner.upcoming(from, rest, ranks, at, size, hour, wanted, LearnedTaste::of) }
             queue = before + order
             publish()
         }
@@ -993,6 +1373,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
             loaded = false
             // A hook replay already given up doesn't come back.
             perf = keptPerf?.let { Performance(it.events, it.speed, null, it.tricks, it.targetSpeed, null) }
+            push = keptPerf?.push
             keptPerf = null
             plan = null
             perf?.let { a.plan = performancePlan(ta, it) }
@@ -1002,10 +1383,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         fullSong = true
         keptPerf = perf
         dropTricksAhead(ta, posA)
-        val tr = TransitionPlanner.planFullSong(
-            ta, mainEntryBar, posA, nx, history, aPitchSemis = a.pitchSemis, mode = mode, random = Random.Default,
-            lyrics = wordPlayLyrics, styleFamily = styleFamily,
-        )
+        val tr = planFullSong(a, ta, nx, posA)
         adoptPlan(a, ta, nx, posA, if (old != null && old.exitBar >= tr.exitBar) old else tr)
         Log.i(TAG, "full song: \"${ta.title}\" → \"${nx.title}\": ${plan?.description}")
     }
@@ -1020,7 +1398,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         val a = decks[main]
         val posA = a.positionSec
         // Seconds of real time until A reaches an A-time moment.
-        fun untilA(sec: Double) = ((sec - posA) / a.speed).coerceAtLeast(0.0)
+        fun untilA(sec: Double) = ((sec - posA) / a.rate).coerceAtLeast(0.0)
         if (usesStems(t.aPlan)) {
             val from = min(t.startSec, t.exitSec) - STEM_RUN_UP_SEC
             StemJobs.request(appContext, ta.uri, ta.title, from, t.handoverSec + 1.0, untilA(from))
@@ -1092,7 +1470,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
                     val fade = if (r.cut) 0.012 else 2 * t.beatSec
                     a.plan = performancePlan(t, p, gain = listOf(Ramp(at, at + fade, 1f, 0f, Law.CONSTANT_POWER)))
                     val bPlan = performancePlan(t, p, gain = listOf(Ramp(to, to + fade, 0f, 1f, Law.CONSTANT_POWER)))
-                    leadSec = min(silentLead(bPlan, to), ((at - posA) / a.speed - LOAD_SEC).coerceAtLeast(0.0) * a.speed)
+                    leadSec = min(silentLead(bPlan, to), ((at - posA) / a.rate - LOAD_SEC).coerceAtLeast(0.0) * a.rate)
                     b.load(t, to - leadSec, a.speed, bPlan, a.pitchSemis)
                     replayState = ReplayState.LOADED
                 }
@@ -1164,7 +1542,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
     private fun followPerformanceSpeed(deck: Deck, pos: Double) {
         val p = perf ?: return
         val now = SystemClock.uptimeMillis()
-        val s = p.speed.at(pos).toDouble()
+        val s = p.speed.at(pos) * (tempoPush?.let { push?.scale(pos, it) } ?: 1.0)
         // A big jump is a trick (a half-time bar) and must land on its beat: no waiting.
         val jump = abs(s - deck.speed) > 0.1
         if (!jump && now - lastSpeedSet < ADJUST_MS) return
@@ -1194,10 +1572,12 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
      */
     private fun cueIn(a: Deck, b: Deck, posA: Double, exitSec: Double, entrySec: Double, speedB: Double, aEnded: Boolean): Boolean {
         val now = SystemClock.uptimeMillis()
-        val untilIn = if (aEnded) 0.0 else (exitSec - posA) / a.speed
+        val untilIn = if (aEnded) 0.0 else (exitSec - posA) / a.rate
+        // B's real speed, with the listener's own tempo.
+        val rateB = speedB * trim
         val due = untilIn <= 0
         if (!b.player.playWhenReady) {
-            if (!due && untilIn > leadSec / speedB + startLagSec) return false
+            if (!due && untilIn > leadSec / rateB + startLagSec) return false
             b.setSpeed(speedB)
             b.player.play()
             cuedAt = now
@@ -1206,11 +1586,11 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         val posB = b.positionSec
         val moved = posB - (entrySec - leadSec)
         if (cuedAt != 0L && moved > 0.03) {
-            val lag = (now - cuedAt) / 1000.0 - moved / b.speed
+            val lag = (now - cuedAt) / 1000.0 - moved / b.rate
             if (lag in 0.0..MAX_START_LAG_SEC) startLagSec = (startLagSec + lag) / 2
             cuedAt = 0L
         }
-        val off = (posB - (entrySec - untilIn * speedB)) / speedB
+        val off = (posB - (entrySec - untilIn * rateB)) / rateB
         if (due) {
             // Not there (the stream was late, or A ended early): in from its entry now, not silence.
             if (off < -MAX_CUE_OFF_SEC) b.seek(entrySec)
@@ -1223,7 +1603,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         if (!b.player.isPlaying) return false
         if (abs(off) > MAX_CUE_OFF_SEC && untilIn > 2 && now - lastResync > RESYNC_MS) {
             lastResync = now
-            b.seek(entrySec - (untilIn - startLagSec) * speedB)
+            b.seek(entrySec - (untilIn - startLagSec) * rateB)
             b.setSpeed(speedB)
             lock.reset(now)
             return false
@@ -1248,7 +1628,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         val phaseB = frac((b.positionSec - tb.downbeatSec) / tb.beatSec / unitB)
         var diff = phaseB - phaseA
         if (diff >= 0.5) diff -= 1 else if (diff < -0.5) diff += 1
-        val errSec = diff * unitA * ta.beatSec / a.speed
+        val errSec = diff * unitA * ta.beatSec / a.rate
         phaseErrSec = errSec
         val faint = b.plan.gain.at(b.positionSec) < 0.15f
         b.setSpeed(baseSpeedB * if (faint) lock.step(now, errSec, LOCKED_SEC, 0.1) else lock.step(now, errSec, HEARD_OFF_SEC, 0.03))
@@ -1278,8 +1658,12 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         val play = Play(
             System.currentTimeMillis(), setStartedAt, t.uri, t.title, t.artist, t.genreFamily,
             runCatching { SfxDressing.languageOf(t) }.getOrNull(), crate.orEmpty(), sec,
+            lengthSec = t.durationSec.toInt(), skipped = skipAsked > 0, picked = t.uri in asked,
         )
-        scope.launch(kotlinx.coroutines.Dispatchers.IO) { plays.add(play) }
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            plays.add(play)
+            LearnedTaste.refresh(appContext)
+        }
     }
 
     private fun finishTransition(p: Transition) {
@@ -1294,6 +1678,8 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         next?.let { remaining.remove(it) }
         next = null
         history += p.recipe
+        // An answered wish is over; one that came too late is for the mix after this one.
+        if (mixAskedLate) mixAskedLate = false else mixAsked = null
         plan = null
         loaded = false
         started = false
@@ -1311,18 +1697,23 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
     /**
      * Adds songs that finished analysing after the set started (and belong to it) to what's left
      * to play: they become candidates for every pick from now on. A next track already chosen
-     * stays chosen. Main thread, like the rest of the engine.
+     * stays chosen. Songs the listener [picked] join whatever the vibe. Main thread, like the rest of the engine.
      */
-    fun addTracks(tracks: List<TrackInfo>) {
+    fun addTracks(tracks: List<TrackInfo>, picked: Boolean = false) {
         if (loop == null) return
-        val known = (played + remaining + sidelined).mapTo(HashSet()) { it.uri }
+        val chosen = if (picked) tracks.mapTo(HashSet()) { it.uri } else emptySet()
+        removed -= chosen
+        // A song asked for plays even if it was heard already, or the vibe had left it out.
+        sidelined.removeAll { it.uri in chosen }
+        val known = ((if (picked) emptyList() else played) + remaining + sidelined).mapTo(HashSet()) { it.uri }
         decks.forEach { d -> d.track?.let { known += it.uri } }
         next?.let { known += it.uri }
-        val fresh = tracks.filter { it.uri !in known }
+        val fresh = tracks.filter { it.uri !in known && it.uri !in removed }
+        if (picked) asked += fresh.map { it.uri }
         if (fresh.isEmpty()) return
         // The newcomers' energies are ranked against the rest of the set.
         shape = SetShape.forSet(played + remaining + sidelined + fresh + listOfNotNull(decks[main].track))
-        val (joining, left) = fresh.partition { fits(it, energy, vibeKeep) }
+        val (joining, left) = fresh.partition { picked || fits(it, energy, vibeKeep) }
         remaining.addAll(joining)
         sidelined.addAll(left)
         setSize += joining.size
@@ -1339,7 +1730,8 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         if (loop == null || planned.isEmpty()) return false
         val current = decks[main].track ?: return false
         val heard = (played + current + listOfNotNull(next)).mapTo(HashSet()) { it.uri }
-        val ahead = order.filter { it.uri !in heard }
+        // Songs the listener has put in order by then stay so; the rest follow.
+        val ahead = SetOrder.joined(if (byHand) planned.filter { it in remaining } else emptyList(), order, heard, removed)
         planned = ahead
         remaining.clear()
         next?.let { remaining += it }
@@ -1373,8 +1765,9 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         queueJob?.cancel()
         val n = next
         val hour = java.time.LocalTime.now().hour
-        val ahead = if (planned.isNotEmpty()) {
-            val order = planned.filter { it in remaining && it != n }
+        val ordered = listOfNotNull(after) + planned.filter { it != after }
+        val ahead = if (ordered.isNotEmpty()) {
+            val order = ordered.filter { it in remaining && it != n }
             val rest = remaining.filter { it != n && it !in order }
             val last = order.lastOrNull() ?: n ?: current
             listOfNotNull(n) + order + SetPlanner.upcoming(last, rest, shape, played.size + order.size + 1, setSize, hour, energy)
@@ -1412,6 +1805,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
         _state.value = EngineState(
             running = true,
             paused = paused,
+            waiting = !paused && silentSince != 0L && SystemClock.elapsedRealtime() - silentSince > 3000,
             crate = crate,
             mode = mode,
             index = played.size,
@@ -1428,7 +1822,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
                 }
             },
             transition = p?.description,
-            secondsToMix = if (p != null && posA < p.startSec) (p.startSec - posA) / a.speed else null,
+            secondsToMix = if (p != null && posA < p.startSec) (p.startSec - posA) / a.rate else null,
             mixing = mixing,
             mixProgress = if (p != null) ((posA - p.startSec) / span).coerceIn(0.0, 1.0).toFloat() else 0f,
             mixBar = if (mixing) min(mixBars, floor((posA - p!!.startSec) / ta.barSec).toInt() + 1) else 0,
@@ -1445,7 +1839,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
             masterBpm = masterBpm,
             trickNow = now?.label,
             trickNext = upcoming?.label,
-            secondsToTrick = upcoming?.let { (it.startSec - posA) / a.speed },
+            secondsToTrick = upcoming?.let { (it.startSec - posA) / a.rate },
             nextPitchSemis = p?.bPitchSemis ?: 0,
             tempoChange = if (p != null && next != null) tempoChange(p, ta, a.speed, next) else null,
             skipping = skipAsked,
@@ -1454,8 +1848,15 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
             canFullSong = next != null && !started && (p == null || posA < p.startSec) && skipAsked == 0,
             energy = energy,
             canChangeVibe = remaining.size + sidelined.size > 0,
-            doubleCue = p?.takeIf { it.recipe == Recipe.DOUBLE_START && mixing }?.let { doubleCue(it, posA, a.speed) },
+            doubleCue = p?.takeIf { it.recipe == Recipe.DOUBLE_START && mixing }?.let { doubleCue(it, posA, a.rate) },
             doubleDropSec = p?.takeIf { it.recipe == Recipe.DOUBLE_START && mixing }?.phases?.getOrNull(1)?.startSec,
+            tempoTrim = trim,
+            nextRecipe = p?.recipe,
+            askedRecipe = mixAsked,
+            canChooseNext = next == null || !mixBegun(posA),
+            afterNext = after,
+            nextChosen = next != null && next.uri in asked,
+            nextSharesLyric = next != null && sharedLyric == ta.uri to next.uri,
             doubleEndSec = p?.takeIf { it.recipe == Recipe.DOUBLE_START && mixing }?.endSec,
         )
     }
@@ -1468,12 +1869,12 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
 
     /** The two tempos as heard ("128 → 113 BPM"): B plays at its own, and A eases or ramps to it. */
     private fun tempoChange(p: Transition, a: TrackInfo, aSpeed: Double, b: TrackInfo): String {
-        val from = (a.bpm * aSpeed).roundToInt()
-        val to = (b.bpm * p.speedForB(a, b, aSpeed)).roundToInt()
+        val from = (a.bpm * aSpeed * trim).roundToInt()
+        val to = (b.bpm * p.speedForB(a, b, aSpeed) * trim).roundToInt()
         if (from == to && p.aSpeedRamp == null) return "same tempo"
         return when {
             p.recipe == Recipe.LOOP_RAMP -> "ramp $from → $to BPM"
-            p.aSpeedRamp != null -> "ease $from → ${b.bpm.roundToInt()} BPM"
+            p.aSpeedRamp != null -> "ease $from → ${(b.bpm * trim).roundToInt()} BPM"
             else -> "$from → $to BPM"
         }
     }
@@ -1485,7 +1886,7 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
             title = t.title,
             artist = t.artist,
             genre = t.genre,
-            bpm = t.bpm * speed,
+            bpm = t.bpm * rate,
             positionSec = pos,
             durationSec = t.durationSec,
             gain = plan.gain.at(pos),
@@ -1497,76 +1898,80 @@ class MixEngine(context: Context, private val scope: CoroutineScope) {
 
     private fun frac(x: Double) = x - floor(x)
 
-    private companion object {
+    companion object {
+        /** The most a set can be run faster or slower, and a song pushed. */
+        const val MAX_TRIM = 0.15
+        const val MAX_PUSH = 0.08
+
         /** Mixes shown by the word they turn on. */
-        val NAMES_ITS_WORD = setOf(Recipe.WORD_PLAY, Recipe.VOCAL_TEASE)
+        private val NAMES_ITS_WORD = setOf(Recipe.WORD_PLAY, Recipe.VOCAL_TEASE)
 
         /** B further out of step than this just before a tease's loop halves: the tease is given up. */
-        const val MAX_TEASE_OFF_SEC = 0.06
+        private const val MAX_TEASE_OFF_SEC = 0.06
 
         /** The moves stems play on the real parts: a bass kill and the vocal cut and isolate (and any bass swap). */
-        val STEM_MOVES = setOf(FxType.BASS_KILL, FxType.VOCAL_CUT, FxType.VOCAL_ISOLATE)
+        private val STEM_MOVES = setOf(FxType.BASS_KILL, FxType.VOCAL_CUT, FxType.VOCAL_ISOLATE)
 
         /** Seconds of the outgoing song separated before its first effect, so the stems are lined up in time. */
-        const val STEM_RUN_UP_SEC = 4.0
+        private const val STEM_RUN_UP_SEC = 4.0
 
         /** The tricks stems improve: the bass kill before a drop (the kick stays) and the word loop (sung alone). */
-        val TRICK_STEM_MOVES = setOf(FxType.BASS_KILL, FxType.STEM_ACAPELLA)
+        private val TRICK_STEM_MOVES = setOf(FxType.BASS_KILL, FxType.STEM_ACAPELLA)
 
         /** A trick's window starts this long before it, to line the stems up. */
-        const val STEM_TRICK_RUN_UP_SEC = 2.5
+        private const val STEM_TRICK_RUN_UP_SEC = 2.5
 
         /** Tricks sooner than this (a song's first minute or so) wouldn't be ready: not asked for. */
-        const val STEM_TRICK_MIN_LEAD_SEC = 45.0
+        private const val STEM_TRICK_MIN_LEAD_SEC = 45.0
 
-        const val TAG = "AutoDJ"
+        private const val TAG = "AutoDJ"
 
         /** How long before a word-play cut the visualizer announces it. */
-        const val WORD_CUE_SEC = 8.0
-        const val TICK_MS = 15L
-        val ON_TV = BuildConfig.FLAVOR_device == "tv"
-        const val ADJUST_MS = 150L
-        const val PRELOAD_SEC = 14.0
+        private const val WORD_CUE_SEC = 8.0
+        private const val TICK_MS = 15L
+        private val ON_TV = BuildConfig.FLAVOR_device == "tv"
+        private const val ADJUST_MS = 150L
+        private const val PRELOAD_SEC = 14.0
 
         /** B plays silently for up to this long before it is heard, to get in step with A. */
-        const val SILENT_LEAD_SEC = 6.0
+        private const val SILENT_LEAD_SEC = 6.0
 
         /** No effect may run this long before that run-up: its tail would be heard. */
-        const val LEAD_CLEAR_SEC = 3.0
+        private const val LEAD_CLEAR_SEC = 3.0
 
         /** Time kept for a deck to open its song, before its run-up. */
-        const val LOAD_SEC = 1.5
+        private const val LOAD_SEC = 1.5
 
         /** Two kicks this close are one; once B is heard, only a gap past [HEARD_OFF_SEC] is worth a nudge. */
-        const val LOCKED_SEC = 0.008
-        const val HEARD_OFF_SEC = 0.015
+        private const val LOCKED_SEC = 0.008
+        private const val HEARD_OFF_SEC = 0.015
 
         /** B further out than this is moved, not nudged. */
-        const val MAX_CUE_OFF_SEC = 0.35
-        const val MAX_START_LAG_SEC = 0.6
+        private const val MAX_CUE_OFF_SEC = 0.35
+        private const val MAX_START_LAG_SEC = 0.6
 
         /** B's separated voice in a Double start: the run-up to line it up, and about how long the decks take to open. */
-        const val DOUBLE_STEM_RUN_UP_SEC = 1.5
-        const val DOUBLE_OPEN_SEC = 2.0
+        private const val DOUBLE_STEM_RUN_UP_SEC = 1.5
+        private const val DOUBLE_OPEN_SEC = 2.0
 
         /** How long a Double start waits for both decks to be ready before starting anyway. */
-        const val DOUBLE_READY_MS = 15000L
+        private const val DOUBLE_READY_MS = 15000L
 
         /** B further than this from its place in a Double start is put back (phase lock covers less). */
-        const val RESYNC_SEC = 0.12
-        const val RESYNC_MS = 2000L
-        const val REPLAY_PRELOAD_SEC = 10.0
-        const val PUBLISH_EVERY = 3
+        private const val RESYNC_SEC = 0.12
+        private const val RESYNC_MS = 2000L
+        private const val REPLAY_PRELOAD_SEC = 10.0
+        private const val PUBLISH_EVERY = 3
 
-        /** A deck meant to be playing whose position hasn't moved for this long has stalled. */
-        const val STALL_MS = 4000L
+        /** How long the set waits at its end for songs being looked for. */
+        private const val MORE_WAIT_MS = 120_000L
 
         /** Bars kept clear of the track's own tricks before a mix starts. */
-        const val CLEAR_BARS = 8
+        private const val CLEAR_BARS = 8
 
 
         /** Rack cards in display order, each covering one or more effect types. */
-        val RACK = listOf(
+        private val RACK = listOf(
             "Filter" to listOf(FxType.HIGH_PASS, FxType.LOW_PASS),
             "Echo" to listOf(FxType.ECHO),
             "Reverb" to listOf(FxType.REVERB),

@@ -1,4 +1,4 @@
-# How FireTheDJ works
+# How BPM.ai works
 
 The technical tour: how a track is understood, how the next track and the transition are chosen, and the DSP behind every effect. Paths are under `app/src/main/java/com/autodj/`.
 

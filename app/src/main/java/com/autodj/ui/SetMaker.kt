@@ -8,8 +8,10 @@ import com.autodj.analysis.GenreLookup
 import com.autodj.analysis.Genres
 import com.autodj.analysis.Languages
 import com.autodj.dj.SetBuilder
+import com.autodj.dj.SetEnergy
 import com.autodj.dj.SetLength
 import com.autodj.dj.Taste
+import com.autodj.dj.TempoRange
 import com.autodj.lyrics.LyricsStore
 import com.autodj.model.TrackInfo
 import com.autodj.remote.RemoteTrack
@@ -36,13 +38,31 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
-/** What to build: its genres (one at least), a length, the languages it is sung in (none = any), and whether only the big hits will do. */
-data class SetAsk(val genres: List<String>, val length: SetLength, val languages: List<String> = emptyList(), val bangers: Boolean = false) {
+/**
+ * What to build: its genres (one at least), a length, the languages it is sung in (none = any), whether
+ * only the big hits will do, its [mood] (as planned = a party) and the [tempo] every song must have.
+ * [size] sets how many songs are listened to; without one the length does.
+ */
+data class SetAsk(
+    val genres: List<String>, val length: SetLength, val languages: List<String> = emptyList(), val bangers: Boolean = false,
+    val mood: SetEnergy = SetEnergy.PLANNED, val tempo: TempoRange = TempoRange.ANY, val size: SongsToCheck? = null,
+) {
+    /** How many songs to listen to at first. */
+    val checks get() = size?.first ?: length.checks
+
+    /** How many songs of a search are played. */
+    val songs get() = size?.songs ?: length.songs
+
+    /** The most songs worth listening to: a tempo range turns many away that nothing but listening can tell. */
+    val mostChecks get() = if (size != null) (if (tempo.isAny) size.most else size.mostInTempo) else if (tempo.isAny) length.checks * 3 / 2 else length.checks * 5 / 2
+
+    /** The mood and tempo, for its summary; null when neither was chosen. */
+    val feel get() = listOfNotNull(mood.label.takeIf { mood != SetEnergy.PLANNED }, tempo.label.takeIf { !tempo.isAny }).joinToString(" · ").ifEmpty { null }
     val style get() = genres.joinToString(", ")
 
     /** The languages to read, or null for any. */
     val tongue get() = languages.joinToString(", ").ifEmpty { null }
-    val summary get() = listOfNotNull(style, length.phrase, tongue, "Only bangers".takeIf { bangers }).joinToString(" · ")
+    val summary get() = listOfNotNull(style, feel, length.phrase, tongue, "Only bangers".takeIf { bangers }).joinToString(" · ")
 }
 
 sealed interface BuildState {
@@ -50,7 +70,7 @@ sealed interface BuildState {
 
     /** Looking for songs and listening to them. [good] are the fits so far, newest first; [enough] to start playing. */
     data class Building(
-        val ask: SetAsk, val fresh: Int = 0, val yours: Int = 0, val heard: Int = 0, val toCheck: Int = ask.length.checks,
+        val ask: SetAsk, val fresh: Int = 0, val yours: Int = 0, val heard: Int = 0, val toCheck: Int = ask.checks,
         val choosing: Boolean = false, val good: List<TrackInfo> = emptyList(), val enough: Boolean = false,
     ) : BuildState {
         val found get() = fresh + yours
@@ -108,12 +128,12 @@ class SetMaker(
     fun coversOf(genre: String): List<TrackInfo> = library().asSequence().mapNotNull { it.info }.filter { it.genreFamily == genre }.take(3).toList()
 
     /** The songs already in the library that could go in the set: an estimate, before any store is asked. */
-    private fun yours(ask: SetAsk): Int = library().count { it.info?.genreFamily in ask.genres }
+    private fun yours(ask: SetAsk): Int = library().count { it.info?.genreFamily in ask.genres && (ask.languages.isEmpty() || it.language in ask.languages) }
 
     /** Roughly how many megabytes building and then playing [ask] takes. */
     fun megabytes(ask: SetAsk): Int {
-        val fresh = ask.length.checks - minOf(yours(ask), ask.length.checks / 2)
-        return ((fresh + ask.length.songs) * SONG_MB / 10).toInt() * 10 + 10
+        val fresh = ask.checks - minOf(yours(ask), ask.checks / 2)
+        return ((fresh + (if (ask.tempo.isAny) 0 else minOf(ask.checks / 2, ask.mostChecks - ask.checks)) + ask.songs) * SONG_MB / 10).toInt() * 10 + 10
     }
 
     /**
@@ -126,7 +146,7 @@ class SetMaker(
         val id = build
         show(id, BuildState.Building(ask))
         job = scope.launch(Dispatchers.Default) {
-            val target = MutableStateFlow(ask.length.checks)
+            val target = MutableStateFlow(ask.checks)
             val feeder = launch(Dispatchers.IO) { feed(ask, target, checks) }
             val verdicts = HashMap<String, SetBuilder.Song?>()
             val good = LinkedHashMap<String, TrackInfo>()
@@ -153,9 +173,9 @@ class SetMaker(
                 if (allHeard && !feeder.isActive) break
                 if (allHeard && checks.size >= target.value) {
                     // Too many turned out not to fit: listen to some more, within reason.
-                    val most = ask.length.checks * 3 / 2
+                    val most = ask.mostChecks
                     if (good.size >= ask.length.songs * 5 / 4 || target.value >= most) break
-                    target.value = minOf(most, target.value + ask.length.checks / 4)
+                    target.value = minOf(most, target.value + ask.checks / 4)
                 }
                 delay(400)
             }
@@ -174,7 +194,7 @@ class SetMaker(
                 show(id, BuildState.Idle)
                 return@launch
             }
-            val b = SetBuilder(songs)
+            val b = SetBuilder(songs, ask.mood)
             builder = b
             val order = b.build(ask.length.songs)
             log(b, order)
@@ -186,7 +206,7 @@ class SetMaker(
         if (!YouTubeStreams.supported()) return "Only ${songs(fit)} in your music fit. Finding more needs Android 13 or newer."
         if (checks.none { it.fresh }) return "YouTube Music couldn't be reached. Check your connection and try again."
         val what = listOfNotNull(ask.tongue, ask.style).joinToString(" ")
-        val easier = listOfNotNull("another genre", "any language".takeIf { ask.languages.isNotEmpty() }, "Only bangers off".takeIf { ask.bangers }).joinToString(" or ")
+        val easier = listOfNotNull("another genre", "a wider tempo range".takeIf { !ask.tempo.isAny }, "another mood".takeIf { ask.mood != SetEnergy.PLANNED }, "any language".takeIf { ask.languages.isNotEmpty() }, "Only bangers off".takeIf { ask.bangers }).joinToString(" or ")
         return "Only ${songs(fit)} fit $what. Try $easier."
     }
 
@@ -201,7 +221,7 @@ class SetMaker(
 
     /** The song as the set would use it, or null: the wrong genre or language, hidden, or not analysed. */
     private fun judge(c: Candidate, info: TrackInfo?, ask: SetAsk): SetBuilder.Song? {
-        if (info == null || Taste.isHidden(info)) return null
+        if (info == null || Taste.isHidden(info) || !ask.tempo.has(info.bpm)) return null
         val filed = SetBuilder.filedUnderAny(info, ask.genres, c.storeTag, c.searched, c.listed) ?: return null
         val language = ask.languages.firstOrNull { sungIn(it, c, info) }
         if (language == null && ask.languages.isNotEmpty()) return null
@@ -215,7 +235,7 @@ class SetMaker(
         if (known != null) return known == language
         val region = Genres.region(c.storeTag.orEmpty(), t.title, t.artist)
         return c.fresh && when (language) {
-            Languages.TELUGU -> region == null || region == Genres.Region.SOUTH || region == Genres.Region.INDIAN
+            Languages.TELUGU, Languages.TAMIL, Languages.KANNADA, Languages.MALAYALAM -> region == null || region == Genres.Region.SOUTH || region == Genres.Region.INDIAN
             Languages.HINDI, Languages.PUNJABI -> region == null || region == Genres.Region.NORTH || region == Genres.Region.INDIAN
             else -> region == null
         }
@@ -236,7 +256,7 @@ class SetMaker(
             .sortedWith(compareByDescending<LibraryItem> { Taste.isLiked(it.info!!) }.thenByDescending { it.info!!.genreFamily in ask.genres }.thenByDescending { appeal[it.uri] ?: 0.0 })
             .map { Candidate(it.uri, null, appeal[it.uri] ?: 0.5, it.info, it.language, listed = listed[it.uri].orEmpty()) }
         val fresh = online.filter { Taste.idOf(it.track.streamUrl) !in owned }.map { Candidate(it.track.streamUrl, it.track, it.score, null, null, it.genres, it.listed) }
-        val mineMost = ask.length.checks / 2
+        val mineMost = ask.checks / 2
         val mineQueue = ArrayDeque(yours)
         val freshQueue = ArrayDeque(fresh)
         var mineIn = 0
@@ -340,6 +360,15 @@ class SetMaker(
 
         val GENRES = listOf(Genres.POP, Genres.HOUSE, Genres.TECHNO, Genres.TRANCE, Genres.HIPHOP, Genres.LATIN, Genres.DNB, Genres.CHILL, Genres.ROCK)
         val LANGUAGES = listOf(Languages.ENGLISH, Languages.HINDI, Languages.TELUGU, Languages.PUNJABI)
+
+        /** The languages the songs to come can be changed to, and what each is called there. */
+        val CHANGE_LANGUAGES = linkedMapOf(
+            Languages.HINDI to "Bollywood · Hindi", Languages.PUNJABI to "Punjabi", Languages.TELUGU to "Tollywood · Telugu", Languages.TAMIL to "Kollywood · Tamil",
+            Languages.KANNADA to "Kannada", Languages.MALAYALAM to "Malayalam", Languages.ENGLISH to "English",
+        )
+
+        /** What a language's songs are looked for in when no genre is picked. */
+        val ANY_GENRE = listOf(Genres.POP, Genres.HIPHOP, Genres.HOUSE)
     }
 }
 
@@ -372,8 +401,8 @@ object SongSearch {
         val lists = maxOf(MIN_LISTS, MAX_LISTS / looks.size)
         // A few at a time: many genres in many languages would otherwise take minutes.
         val few = Dispatchers.IO.limitedParallelism(4)
-        val found = coroutineScope { looks.map { (g, l) -> async(few) { look(g, l, lists, browse, ::cardsOf, skip, log) } }.awaitAll() }
-        return together(found, ask.bangers, ask.length.checks * 2)
+        val found = coroutineScope { looks.map { (g, l) -> async(few) { look(g, l, ask.mood, lists, browse, ::cardsOf, skip, log) } }.awaitAll() }
+        return together(found, ask.bangers, ask.checks * 2)
     }
 
     /**
@@ -396,14 +425,15 @@ object SongSearch {
 
     /** One genre in one language, best first. Blocking. */
     private fun look(
-        genre: String, language: String?, most: Int, browse: YtMusicBrowse, cardsOf: (String) -> List<YtPlaylistCard>,
+        genre: String, language: String?, mood: SetEnergy, most: Int, browse: YtMusicBrowse, cardsOf: (String) -> List<YtPlaylistCard>,
         skip: (RemoteTrack) -> Boolean, log: (String) -> Unit,
     ): List<Found> {
         val tracks = LinkedHashMap<String, RemoteTrack>()
         val scores = HashMap<String, Double>()
         val inLists = HashMap<String, Int>()
         val topOfHits = HashSet<String>()
-        val junk = if (genre == Genres.CHILL) JUNK_CHILL else JUNK
+        val feel = FEELS[mood]
+        val junk = if (mood == SetEnergy.FOCUS) JUNK_FOCUS else if (genre == Genres.CHILL || mood.calm) JUNK_CHILL else JUNK
         fun add(list: List<RemoteTrack>, card: String?) = list.filter { (it.durationSec ?: 200.0) in 90.0..480.0 && !junk.containsMatchIn(it.title) && !skip(it) }
             .forEachIndexed { rank, t ->
                 tracks.putIfAbsent(t.streamUrl, t)
@@ -417,7 +447,17 @@ object SongSearch {
         val cards = lists.categories.flatMap(cardsOf)
             .filter { it.playlistId.startsWith(EDITORS) && !lists.not.containsMatchIn(it.title) }
             .distinctBy { it.title.lowercase() }
-        val chosen = lists.want.flatMap { w -> cards.filter { w.containsMatchIn(it.title) } }.distinct().take(most)
+        val chosen = if (feel == null) {
+            lists.want.flatMap { w -> cards.filter { w.containsMatchIn(it.title) } }.distinct().take(most)
+        } else {
+            // The genre's own lists of that mood, then the mood's lists that name the language (or no other place).
+            val spoken = language?.let { FILM[it] }?.let(::words)
+            fun editors(of: List<YtPlaylistCard>) = of.filter { c -> c.playlistId.startsWith(EDITORS) && (spoken?.containsMatchIn(c.title) ?: !FOREIGN.containsMatchIn(c.title)) }
+            val ofGenre = editors(lists.categories.flatMap(cardsOf)).filter { feel.titled.containsMatchIn(it.title) }
+            (ofGenre + editors(feel.categories.flatMap(cardsOf))).distinctBy { it.title.lowercase() }.take(most)
+        }
+        // A mood's list holds every genre, so being in one says nothing of a song's; except that calm lists are what Chill is.
+        val namesGenre = feel == null || (genre == Genres.CHILL && mood.calm)
         for (card in chosen) {
             add(tried(card.title) { browse.playlist(card.playlistId, 100).tracks }.orEmpty().map { t ->
                 RemoteTrack(
@@ -426,17 +466,29 @@ object SongSearch {
                 )
             }, card.title)
         }
-        val words = listOfNotNull(language, SEARCH_WORDS[genre].takeIf { genre != Genres.POP || language == null }).joinToString(" ")
-        for (q in if (genre == Genres.CHILL) listOf("$words songs") else listOf("$words hits", "$words dance songs")) add(tried(q) { YtMusicSearch.songs(q, 20) }.orEmpty(), null)
+        val words = listOfNotNull(language, (if (genre == Genres.POP && feel == null) "dance pop" else SEARCH_WORDS[genre]).takeIf { genre != Genres.POP || language == null }).joinToString(" ")
+        for (q in if (feel != null) feel.searches.map { "$words $it" } else if (genre == Genres.CHILL) listOf("$words songs") else listOf("$words hits", "$words dance songs")) add(tried(q) { YtMusicSearch.songs(q, 20) }.orEmpty(), null)
 
         log("${tracks.size} songs for \"$words\" from ${chosen.joinToString { it.title }.ifEmpty { "search only" }}")
         val top = scores.values.maxOrNull() ?: return emptyList()
         return tracks.values.map {
             val id = it.streamUrl
             val listed = inLists[id] ?: 0
-            Found(it, 0.3 + 0.7 * scores.getValue(id) / top, setOf(genre), if (listed > 0) setOf(genre) else emptySet(), hit = listed >= 2 || id in topOfHits)
+            Found(it, 0.3 + 0.7 * scores.getValue(id) / top, setOf(genre), if (listed > 0 && namesGenre) setOf(genre) else emptySet(), hit = listed >= 2 || id in topOfHits)
         }.sortedByDescending { it.score }
     }
+
+    /** Where a mood's songs are: YouTube Music's own [categories] for it, how its lists are [titled], and what to search for after the genre. */
+    private class Feel(val categories: List<String>, val titled: Regex, val searches: List<String>)
+
+    private val FEELS = mapOf(
+        SetEnergy.HAPPY to Feel(listOf("Feel good"), words("feel.?good|happy|sunny|summer|good vibes|joy"), listOf("feel good songs", "happy songs")),
+        SetEnergy.CHILL to Feel(listOf("Chill"), words("chill|laid.?back|easy|relax|lounge|mellow|lo-?fi"), listOf("chill songs", "mellow songs")),
+        SetEnergy.FOCUS to Feel(listOf("Focus"), words("focus|study|concentrat|instrumental|ambient|deep|minimal"), listOf("focus music", "study music")),
+        SetEnergy.ROMANTIC to Feel(listOf("Romance"), words("romance|romantic|\\blove|date|slow"), listOf("romantic songs", "love songs")),
+        SetEnergy.MOODY to Feel(listOf("Sad"), words("moody|dark|\\bsad|melanchol|heartbreak|late night|midnight"), listOf("moody songs", "late night songs")),
+        SetEnergy.WORKOUT to Feel(listOf("Workout", "Energize"), words("workout|cardio|gym|running|pump|energy|power|beast"), listOf("workout songs", "high energy songs")),
+    )
 
     private fun listsFor(genre: String, language: String?): Lists {
         val spoken = language?.let { FILM[it] }
@@ -484,7 +536,8 @@ object SongSearch {
     private const val TOP_OF_LIST = 50
 
     /** How the editors name each language's film and pop music. */
-    private val FILM = mapOf(Languages.HINDI to "bollywood|hindi", Languages.TELUGU to "tollywood|telugu", Languages.PUNJABI to "punjabi?|bhangra")
+    private val FILM = mapOf(Languages.HINDI to "bollywood|hindi", Languages.TELUGU to "tollywood|telugu", Languages.PUNJABI to "punjabi?|bhangra",
+        Languages.TAMIL to "kollywood|tamil", Languages.KANNADA to "sandalwood|kannada", Languages.MALAYALAM to "mollywood|malayalam")
 
     /** Lists from one other place: no use in a set of everyone's hits. */
     private const val ELSEWHERE = "bollywood|tollywood|kollywood|desi|i-pop|indian|punjab|haryanvi|ekdum|gully|machayenge|voices of|\\bj-|k-pop|korean|japan|turk|german|brazil|arab|egypt|maghreb|fran[cç]|french|russian|christian|\\bindo|opm|mando|latin|mexic|español|reggaeton|christmas"
@@ -492,12 +545,14 @@ object SongSearch {
     private val SLOW = words("romance|romantic|retro|sufi|sleep|dream|heartbreak|\\bsad|slow|chill|lo-?fi|\\blove|folk|soulful|lounge|commute|relax|karaoke|[6-9]0s|laidback")
 
     private val SEARCH_WORDS = mapOf(
-        Genres.POP to "dance pop", Genres.HOUSE to "house music", Genres.TECHNO to "techno", Genres.TRANCE to "trance", Genres.HIPHOP to "hip hop",
+        Genres.POP to "pop", Genres.HOUSE to "house music", Genres.TECHNO to "techno", Genres.TRANCE to "trance", Genres.HIPHOP to "hip hop",
         Genres.LATIN to "reggaeton", Genres.DNB to "drum and bass", Genres.CHILL to "chill", Genres.ROCK to "rock",
     )
 
     /** Uploads that aren't the song itself. */
     private const val NOT_THE_SONG = "karaoke|slowed|sped up|reverb|8d|nightcore|jukebox|mashup|megamix|non[- ]?stop|medley|instrumental|tribute|ringtone|cover|live|status|teaser|trailer|dj mix|mixed|gameplay"
     private val JUNK = Regex("""\b($NOT_THE_SONG|lofi|lo-fi)\b""", RegexOption.IGNORE_CASE)
+    /** Music to focus to is often instrumental. */
+    private val JUNK_FOCUS = Regex("""\b(${NOT_THE_SONG.replace("instrumental|", "")})\b""", RegexOption.IGNORE_CASE)
     private val JUNK_CHILL = Regex("""\b($NOT_THE_SONG)\b""", RegexOption.IGNORE_CASE)
 }

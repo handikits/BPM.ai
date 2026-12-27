@@ -1,6 +1,6 @@
 # Code of Conduct
 
-FireTheDJ is a friendly project, and we want everyone who takes part (in issues, pull requests,
+BPM.ai is a friendly project, and we want everyone who takes part (in issues, pull requests,
 discussions or anywhere else in this repository) to feel welcome.
 
 ## Expected behaviour

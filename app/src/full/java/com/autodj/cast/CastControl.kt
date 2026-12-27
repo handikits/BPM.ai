@@ -38,7 +38,7 @@ sealed interface CastStatus {
 
 /**
  * Google Cast sessions: when one starts the phone captures and streams the mix ([MixStreamer]
- * in [CastStreamService]) and tells the TV to play it. FireTheDJ's own receiver page also gets
+ * in [CastStreamService]) and tells the TV to play it. BPM.ai's own receiver page also gets
  * the playing track and the visualizer to draw; Google's default receiver just plays the audio.
  *
  * While the TV plays, the phone's media volume is turned down to nothing (and back after), so
@@ -88,7 +88,7 @@ object CastControl {
 
     /** The listener said no to capturing audio: there is nothing to send the TV. */
     fun onCaptureDenied() {
-        _status.value = CastStatus.Failed("Casting needs permission to capture FireTheDJ's audio")
+        _status.value = CastStatus.Failed("Casting needs permission to capture BPM.ai's audio")
         stop()
     }
 
@@ -112,7 +112,7 @@ object CastControl {
             return
         }
         val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MUSIC_TRACK).apply {
-            putString(MediaMetadata.KEY_TITLE, "FireTheDJ")
+            putString(MediaMetadata.KEY_TITLE, "BPM.ai")
             putString(MediaMetadata.KEY_ARTIST, "AI DJ mix")
             streamer?.artUrl(++artVersion)?.let { addImage(WebImage(Uri.parse(it))) }
         }

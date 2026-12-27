@@ -33,7 +33,7 @@ import kotlin.math.pow
  * ([TrackInfo.levelTrimDb]); the player's own volume stays at 1.
  */
 @UnstableApi
-class Deck(context: Context) {
+class Deck(context: Context, audioSession: Int) {
     val fx = FxProcessor()
     private val streams = StreamStore.get(context)
 
@@ -60,11 +60,24 @@ class Deck(context: Context) {
         // Keeps the CPU awake while this deck plays with the screen off.
         .setWakeMode(C.WAKE_MODE_LOCAL)
         .build()
+        // Shared by both decks, for equalizer apps (EqualizerLink).
+        .apply { if (audioSession > 0) audioSessionId = audioSession }
 
     var track: TrackInfo? = null
         private set
     var speed = 1.0
         private set
+
+    /** The listener's own tempo, over whatever [speed] the mix asks for; the same on both decks, so their beats stay together. */
+    var trim = 1.0
+        set(value) {
+            if (value == field) return
+            field = value
+            applyParameters()
+        }
+
+    /** How fast the song really runs: [speed] with the listener's [trim]. */
+    val rate get() = speed * trim
 
     /** Key shift in semitones, independent of tempo. */
     var pitchSemis = 0
@@ -90,6 +103,38 @@ class Deck(context: Context) {
     private var lastPos = -1.0
     private var lastMove = 0L
 
+    /** When the song was last opened again, and where it was then. */
+    private var retriedAt = 0L
+    private var retriedPos = 0.0
+
+    /** Plays from the internet, not from a file. */
+    val streamed get() = track?.let(::isStreamed) == true
+    fun isStreamed(t: TrackInfo) = t.uri.startsWith("http") && streams.fileFor(t.uri) == null
+
+    /** It has played on well past its last trouble. */
+    val settled get() = positionSec > retriedPos + SETTLED_SEC
+
+    /** What is wrong with the deck, or null: an error, or no movement for too long while [live]. A song from the internet may stop to load. */
+    fun trouble(now: Long, live: Boolean): String? {
+        error?.let { return it }
+        if (!live) return null
+        val still = stuckMs(now)
+        if (retries > 0 && still == 0L && settled) {
+            retries = 0
+            faults = 0
+        }
+        val limit = if (player.playbackState == Player.STATE_BUFFERING && streamed) Patience.STREAM_STALL_MS else STALL_MS
+        return if (still > limit) "stuck at ${positionSec.toInt()} s" else null
+    }
+
+    /** The tries that count against the song: those made with a connection, or on a file. */
+    var faults = 0
+        private set
+    private var retriedOnline = true
+
+    /** Whether it's time to try again: after a while, or at once when the connection is back. */
+    fun mayRetry(now: Long, online: Boolean) = retries == 0 || online && !retriedOnline || now - retriedAt >= Patience.waitMs(retries - 1)
+
     init {
         player.addListener(object : Player.Listener {
             override fun onPlayerError(e: PlaybackException) {
@@ -102,7 +147,7 @@ class Deck(context: Context) {
      * How long the deck has been meant to play without its position moving (a source that
      * stopped delivering, a player that hung), in ms; 0 while it moves or isn't meant to play.
      */
-    fun stuckMs(now: Long): Long {
+    private fun stuckMs(now: Long): Long {
         val pos = positionSec
         if (pos != lastPos || !player.playWhenReady || player.playbackState == Player.STATE_ENDED || track == null) {
             lastPos = pos
@@ -118,21 +163,35 @@ class Deck(context: Context) {
     }
 
     /** Opens the track again where it was, after a failure or a stall. */
-    fun retry() {
+    fun retry(online: Boolean) {
+        // The first tries after an outage come quickly again.
+        if (online && !retriedOnline) retries = 0
+        retriedOnline = online
+        if (online || !streamed) faults++
         val pos = positionSec
         retries++
+        retriedAt = android.os.SystemClock.uptimeMillis()
+        retriedPos = pos
         error = null
         seek(pos)
         player.prepare()
         lastMove = android.os.SystemClock.uptimeMillis()
     }
 
+    /** Over everything the deck does: the sleep timer's fade. A deck fading out on its own takes it along. */
+    var volume = 1f
+        set(value) {
+            if (value == field) return
+            field = value
+            if (retiring?.isActive != true) player.volume = value
+        }
+
     /** Fades the deck out over [FADE_MS] before stopping it, so a stop is never heard as a cut. */
     fun fadeOutThenUnload(scope: CoroutineScope) {
         retiring?.cancel()
         retiring = scope.launch {
             for (i in 1..FADE_STEPS) {
-                player.volume = 1f - i.toFloat() / FADE_STEPS
+                player.volume = volume * (1f - i.toFloat() / FADE_STEPS)
                 delay(FADE_MS / FADE_STEPS)
             }
             unload()
@@ -142,10 +201,13 @@ class Deck(context: Context) {
     fun load(t: TrackInfo, startSec: Double, speed: Double, plan: FxPlan, pitchSemis: Int = 0) {
         retiring?.cancel()
         retiring = null
-        player.volume = 1f
+        player.volume = volume
         track = t
         error = null
         retries = 0
+        faults = 0
+        retriedOnline = true
+        retriedPos = startSec
         lastPos = -1.0
         fx.seekTo(startSec)
         fx.plan = plan
@@ -165,7 +227,7 @@ class Deck(context: Context) {
     }
 
     fun setSpeed(s: Double) {
-        if (s == speed && player.playbackParameters.speed == s.toFloat()) return
+        if (s == speed && player.playbackParameters.speed == (s * trim).toFloat()) return
         speed = s
         applyParameters()
     }
@@ -178,13 +240,13 @@ class Deck(context: Context) {
     }
 
     private fun applyParameters() {
-        player.playbackParameters = PlaybackParameters(speed.toFloat(), 2.0.pow(pitchSemis / 12.0).toFloat())
+        player.playbackParameters = PlaybackParameters(rate.toFloat(), 2.0.pow(pitchSemis / 12.0).toFloat())
     }
 
     fun unload() {
         player.playWhenReady = false
         player.stop()
-        player.volume = 1f
+        player.volume = volume
         player.clearMediaItems()
         track = null
         error = null
@@ -200,5 +262,7 @@ class Deck(context: Context) {
     private companion object {
         const val FADE_MS = 250L
         const val FADE_STEPS = 10
+        const val STALL_MS = 4000L
+        const val SETTLED_SEC = 15.0
     }
 }

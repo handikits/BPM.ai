@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -66,6 +67,9 @@ object AnalysisJobs {
     private val queue = Channel<Pair<String, RemoteTrack?>>(Channel.UNLIMITED)
     private val wanted = ConcurrentHashMap.newKeySet<String>()
     private val running = AtomicInteger(0)
+
+    /** Songs the listener is waiting for: they go before everything else in the queue. */
+    private val urgent = ConcurrentHashMap.newKeySet<String>()
     private var maxIdle = 4
 
     /** Background-priority threads, so decoding never takes CPU from the screen or the decks. */
@@ -88,14 +92,21 @@ object AnalysisJobs {
         SponsorBlock.init(app)
         val am = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         maxIdle = if (am.isLowRamDevice) 2 else (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, MAX_AT_ONCE)
-        val saved = app.getSharedPreferences(SETTINGS, 0)
-        _settings.value = Settings(saved.getBoolean("background", true), saved.getInt("songs_at_once", 0).coerceIn(0, MAX_AT_ONCE))
+        loadSettings()
         retryLyrics()
         repeat(MAX_AT_ONCE) {
             scope.launch {
                 for ((uri, remote) in queue) {
                     // Wait for a free slot: fewer while a set plays.
                     while (running.get() >= limit()) delay(SLOT_CHECK_MS)
+                    urgent.removeIf { it !in wanted || _results.value[it]?.status != Status.QUEUED }
+                    if (urgent.isNotEmpty() && uri !in urgent) {
+                        // To the back of the queue, until the urgent ones have come up.
+                        queue.trySend(uri to remote)
+                        yield()
+                        continue
+                    }
+                    urgent -= uri
                     if (uri !in wanted) {
                         // Removed while it waited: it still counts as dealt with, or the queue would never look empty.
                         _progress.update { Progress(it.done + 1, it.total, it.lyrics) }
@@ -163,6 +174,12 @@ object AnalysisJobs {
         saveSettings()
     }
 
+    /** Reads the settings as saved: at the start, and once a sync has changed them. */
+    fun loadSettings() {
+        val saved = app.getSharedPreferences(SETTINGS, 0)
+        _settings.value = Settings(saved.getBoolean("background", true), saved.getInt("songs_at_once", 0).coerceIn(0, MAX_AT_ONCE))
+    }
+
     private fun saveSettings() {
         val s = _settings.value
         app.getSharedPreferences(SETTINGS, 0).edit().putBoolean("background", s.background).putInt("songs_at_once", s.songsAtOnce).apply()
@@ -195,6 +212,11 @@ object AnalysisJobs {
         _progress.update { Progress(if (it.busy) it.done else 0, (if (it.busy) it.total else 0) + 1, if (it.busy) it.lyrics else 0) }
         queue.trySend(uri to remote)
         if (_settings.value.background) AnalysisService.start(app)
+    }
+
+    /** Moves songs already asked for to the front of the queue. */
+    fun first(uris: List<String>) {
+        urgent += uris.filter { _results.value[it]?.status == Status.QUEUED }
     }
 
     /** Stops caring about [uri] (removed from the library): a queued job for it is skipped. */

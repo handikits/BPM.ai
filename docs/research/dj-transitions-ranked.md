@@ -1,6 +1,6 @@
-# DJ transitions and sound effects, ranked for FireTheDJ
+# DJ transitions and sound effects, ranked for BPM.ai
 
-Research report, 2026-10-28. It compares what working DJs do with what FireTheDJ already does (`dj/MixRecipes.kt`, `dj/fx/FxPlan.kt`, `dj/fx/SfxSynth.kt`, `dj/SfxDressing.kt`, `dj/Performer.kt`, `dj/TransitionPlanner.kt`, `dj/SetPlanner.kt`, `analysis/Genres.kt`, `docs/HOW_IT_WORKS.md`). Recommendations only. No app code was changed.
+Research report, 2026-10-28. It compares what working DJs do with what BPM.ai already does (`dj/MixRecipes.kt`, `dj/fx/FxPlan.kt`, `dj/fx/SfxSynth.kt`, `dj/SfxDressing.kt`, `dj/Performer.kt`, `dj/TransitionPlanner.kt`, `dj/SetPlanner.kt`, `analysis/Genres.kt`, `docs/HOW_IT_WORKS.md`). Recommendations only. No app code was changed.
 
 **Scoring.** Each item gets 1 to 5 on Crowd impact (CI), Smoothness (Sm), Versatility (Ve), Popularity (Po) and Automatable (Au). Overall = CI x2 + Sm + Ve + Po + Au x2, out of 35. A † marks a score that rests on thin evidence: one source, vendor marketing, or my own judgement where I found no source.
 

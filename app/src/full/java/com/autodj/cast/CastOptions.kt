@@ -7,14 +7,14 @@ import com.google.android.gms.cast.framework.CastOptions
 import com.google.android.gms.cast.framework.OptionsProvider
 import com.google.android.gms.cast.framework.SessionProvider
 
-/** Which receiver app the TV runs: FireTheDJ's own (with visualizers) once registered, else Google's. */
+/** Which receiver app the TV runs: BPM.ai's own (with visualizers) once registered, else Google's. */
 object CastReceiver {
     val appId: String get() = BuildConfig.CAST_APP_ID.ifBlank { CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID }
 
-    /** True when the TV runs FireTheDJ's receiver page (receiver/index.html), which draws the visualizers. */
+    /** True when the TV runs BPM.ai's receiver page (receiver/index.html), which draws the visualizers. */
     val custom: Boolean get() = BuildConfig.CAST_APP_ID.isNotBlank()
 
-    /** Messages between the phone and FireTheDJ's receiver page. */
+    /** Messages between the phone and BPM.ai's receiver page. */
     const val NAMESPACE = "urn:x-cast:com.autodj.mix"
 }
 
@@ -23,7 +23,7 @@ class CastOptionsProvider : OptionsProvider {
     override fun getCastOptions(context: Context): CastOptions =
         CastOptions.Builder()
             .setReceiverApplicationId(CastReceiver.appId)
-            // Stopping the cast closes FireTheDJ on the TV too, rather than leaving a dead stream up.
+            // Stopping the cast closes BPM.ai on the TV too, rather than leaving a dead stream up.
             .setStopReceiverApplicationWhenEndingSession(true)
             .build()
 

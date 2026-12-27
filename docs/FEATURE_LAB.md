@@ -5,16 +5,16 @@ Plays one DJ move at a time, on songs you choose, as many times as you like. It 
 ## Get it
 
 ```bash
-./gradlew :app:assemblePhoneFullDebug   # or assembleTvFullDebug
+./gradlew :app:assemblePhoneFullDebug
 ```
 
-The debug build installs beside the released app as **FireTheDJ Debug**, with its own library, and adds a second icon, **DJ Lab**. On a TV both are among the apps, and everything works with the remote.
+The debug build installs beside the released app as **BPM.ai Debug**, with its own library, and adds a second icon, **DJ Lab**. On a TV both are among the apps, and everything works with the remote.
 
 ## Use it
 
 1. Open DJ Lab and press **Play**. It starts with two loops made in code, which pass every condition of both new moves.
 2. **Bypass** plays the same moment with a plain cut instead, from the same place.
-3. For your own songs, add them in FireTheDJ Debug first. Then pick A and B, or press **Find songs that fit**.
+3. For your own songs, add them in BPM.ai Debug first. Then pick A and B, or press **Find songs that fit**.
 
 | Control | What it does |
 |---|---|

@@ -1,5 +1,12 @@
 package com.autodj.ui
 
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.material.icons.filled.Search
+import kotlinx.coroutines.flow.drop
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import com.autodj.dj.SongPick
 import android.content.res.Configuration
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -132,6 +139,10 @@ fun MixScreen(
     onMode: (MixMode) -> Unit,
     onlyBangers: Boolean = false,
     onOnlyBangers: (Boolean) -> Unit = {},
+    mood: com.autodj.dj.SetEnergy = com.autodj.dj.SetEnergy.PLANNED,
+    onMood: (com.autodj.dj.SetEnergy) -> Unit = {},
+    tempo: com.autodj.dj.TempoRange = com.autodj.dj.TempoRange.ANY,
+    onTempo: (com.autodj.dj.TempoRange) -> Unit = {},
     pickedSource: String,
     onPickSource: (String) -> Unit,
     pickedCrate: String?,
@@ -145,6 +156,9 @@ fun MixScreen(
     /** Opens Build me a set; [buildingSet] while one is being built. */
     onBuildSet: () -> Unit = {},
     buildingSet: Boolean = false,
+    /** Opens the search for a song to start a mix from. */
+    onMixFrom: () -> Unit = {},
+    onMyTaste: () -> Unit = {},
     /** A newer version to tell about (dot on Settings); [showBanner] also puts it at the top. */
     update: com.autodj.update.Release? = null,
     showBanner: Boolean = false,
@@ -205,7 +219,7 @@ fun MixScreen(
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 AppIcon(30.dp, 9.dp)
-                FireTheDjWordmark(18.sp)
+                AppWordmark(18.sp)
             }
             Spacer(Modifier.weight(1f))
             // Sideways, Settings and Cast live at the foot of the tab rail.
@@ -220,7 +234,7 @@ fun MixScreen(
         if (update != null && showBanner) UpdateBanner(update, onOpen = onSettings, onDismiss = onDismissUpdate, Modifier.padding(top = 12.dp))
     }
     val setCard: @Composable (Modifier) -> Unit = { modifier ->
-        val tracks = if (!mixable) emptyList() else tracksOf(crate).let { if (onlyBangers) com.autodj.dj.SetShape.bangersOf(it) else it }
+        val tracks = if (!mixable) emptyList() else tracksOf(crate).let { if (onlyBangers) com.autodj.dj.SetShape.bangersOf(it) else it }.filter { tempo.has(it.bpm) }
         SetCard(
             name = if (!mixable) null else crateLabel(crate),
             tracks = tracks,
@@ -229,6 +243,10 @@ fun MixScreen(
             onMode = onMode,
             onlyBangers = onlyBangers,
             onOnlyBangers = onOnlyBangers,
+            mood = mood,
+            onMood = onMood,
+            tempo = tempo,
+            onTempo = onTempo,
             wide = tablet,
             big = big,
             compact = landscape && !roomy,
@@ -332,6 +350,8 @@ fun MixScreen(
                 header()
                 setCard(Modifier.padding(top = 12.dp, bottom = 12.dp))
                 BuildSetCard(buildingSet, onBuildSet, Modifier.padding(bottom = 12.dp))
+                MixFromCard(onMixFrom, Modifier.padding(bottom = 12.dp))
+                MyTasteCard(onMyTaste, Modifier.padding(bottom = 12.dp))
             }
             val scroll = rememberScrollState()
             Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -358,6 +378,8 @@ fun MixScreen(
             header()
             if (library.isNotEmpty()) setCard(Modifier)
             BuildSetCard(buildingSet, onBuildSet)
+            MixFromCard(onMixFrom)
+            MyTasteCard(onMyTaste)
             cratesHeading(Modifier.padding(top = 4.dp))
             grid()
         }
@@ -397,6 +419,10 @@ private fun SetCard(
     onMode: (MixMode) -> Unit,
     onlyBangers: Boolean,
     onOnlyBangers: (Boolean) -> Unit,
+    mood: com.autodj.dj.SetEnergy,
+    onMood: (com.autodj.dj.SetEnergy) -> Unit,
+    tempo: com.autodj.dj.TempoRange,
+    onTempo: (com.autodj.dj.TempoRange) -> Unit,
     wide: Boolean,
     big: Boolean,
     compact: Boolean,
@@ -428,7 +454,10 @@ private fun SetCard(
                 }
             }
             GlassSegmented(MixMode.entries, mode, { it.label }, onMode, Modifier.fillMaxWidth().tourTarget("mode"), height = if (big) 44.dp else 40.dp)
-            if (name != null) OnlyBangersRow(onlyBangers, onOnlyBangers)
+            if (name != null) {
+                MoodRow(mood, onMood, tempo, onTempo)
+                OnlyBangersRow(onlyBangers, onOnlyBangers)
+            }
         }
     }
     val start: @Composable (Modifier) -> Unit = { m ->
@@ -584,10 +613,14 @@ internal fun StartButton(label: String, enabled: Boolean, big: Boolean, modifier
 fun MusicScreen(
     library: List<LibraryItem>,
     artwork: Map<String, String>,
+    /** What a tapped song can be used for. */
+    songs: SongActions,
     folders: List<MusicFolder>,
     onAddFolder: (android.net.Uri?) -> Unit,
     onOpenYtMusic: () -> Unit,
     onStats: () -> Unit,
+    /** To the mixes saved by earlier versions; null when there are none. */
+    onSaved: (() -> Unit)? = null,
     importState: ImportState,
     onImport: (String) -> Unit,
     onImportClosed: () -> Unit,
@@ -609,7 +642,7 @@ fun MusicScreen(
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Clear the library?") },
-            text = { Text("Removes all ${library.size} tracks and ${folders.size} folders and playlists from FireTheDJ, with their analysis and artwork, and stops any set. Your music files are not touched.") },
+            text = { Text("Removes all ${library.size} tracks and ${folders.size} folders and playlists from BPM.ai, with their analysis and artwork, and stops any set. Your music files are not touched.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmClear = false
@@ -619,18 +652,38 @@ fun MusicScreen(
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
         )
     }
+    var chosen by remember { mutableStateOf<SongPick?>(null) }
+    chosen?.let { p ->
+        SongSheet(p, songs.playing, onMixFrom = { songs.mixFrom(p) }, onPlayNext = { songs.playNext(p) }, onAddToSet = { songs.addToSet(p) }, onSave = null,
+            onMixOwn = { songs.mixOwn(p) }) { chosen = null }
+    }
+    // One still to be analysed can be chosen too: it's then heard ahead of the others.
+    val choose = { item: LibraryItem -> if (item.status != AnalysisStatus.FAILED) chosen = item.info?.let(::SongPick) ?: SongPick(item.uri, item.name, "") }
     val status = library.associateBy { it.uri }
     // A source tapped in Your sources: only its songs show. Gone when the source is removed.
     var pickedUri by rememberSaveable { mutableStateOf<String?>(null) }
     val picked = folders.firstOrNull { it.uri == pickedUri }
-    val songs = if (picked == null) library else library.filter { it.uri in picked.tracks }
+    val listed = remember(library, picked) { if (picked == null) library else library.filter { it.uri in picked.tracks } }
+    // What's typed in the search over the list: it looks through what the list shows, a tapped source's songs or all.
+    var query by rememberSaveable { mutableStateOf("") }
+    val shown = remember(listed, query) { searchSongs(listed, query) }
+    val count = if (query.isBlank()) "${listed.size}" else "${shown.size} of ${listed.size}"
+    val search: @Composable (Modifier) -> Unit = { modifier ->
+        if (listed.isNotEmpty() || query.isNotEmpty()) SongSearch(query, { query = it }, picked?.name, modifier)
+    }
+    val noMatch: @Composable () -> Unit = {
+        if (listed.isNotEmpty() && shown.isEmpty()) Text(
+            if (picked == null) "No songs match “${query.trim()}”." else "Nothing in ${picked.name} matches “${query.trim()}”.",
+            color = Glass.Muted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+        )
+    }
     val pick: (MusicFolder) -> Unit = { pickedUri = if (pickedUri == it.uri) null else it.uri }
     val songsHeading: @Composable (Modifier) -> Unit = { modifier ->
         if (picked == null) {
-            GlassHeading(if (library.isEmpty()) "Songs" else "Songs · ${library.size}", modifier)
+            GlassHeading(if (library.isEmpty()) "Songs" else "Songs · $count", modifier)
         } else {
             Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlassHeading("Songs · ${picked.name} · ${songs.size}", Modifier.weight(1f))
+                GlassHeading("Songs · ${picked.name} · $count", Modifier.weight(1f))
                 Row(
                     Modifier.height(36.dp).glass(CircleShape, Glass.FillStrong)
                         .clickable(role = Role.Button, onClickLabel = "Show every song") { pickedUri = null }
@@ -653,6 +706,16 @@ fun MusicScreen(
         ) {
             StatsGlyph(Glass.EmberText)
             Text("Your stats", color = Glass.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Icon(Icons.Filled.KeyboardArrowRight, null, tint = Glass.Muted)
+        }
+        if (onSaved != null) Row(
+            Modifier.fillMaxWidth().padding(bottom = 10.dp).height(56.dp).glass(RoundedCornerShape(18.dp))
+                .clickable(role = Role.Button, onClick = onSaved).padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            DownloadGlyph(Glass.EmberText)
+            Text("Saved mixes", color = Glass.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             Icon(Icons.Filled.KeyboardArrowRight, null, tint = Glass.Muted)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -699,12 +762,17 @@ fun MusicScreen(
             }
             Column(Modifier.weight(1f).fillMaxHeight().glass(RoundedCornerShape(28.dp), GlassOverContent).padding(horizontal = 18.dp, vertical = 14.dp)) {
                 if (picked == null) {
-                    Text(if (library.isEmpty()) "Songs" else "All songs · ${library.size}", color = Glass.Text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
+                    Text(if (library.isEmpty()) "Songs" else "All songs · $count", color = Glass.Text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
                 } else songsHeading(Modifier.padding(start = 4.dp, bottom = 8.dp))
                 if (library.isEmpty()) empty()
-                LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    items(songs, key = { it.uri }) { item -> TrackRow(item, artwork[item.uri], RoundedCornerShape(0.dp), onRemove, plain = true) }
+                search(Modifier.padding(bottom = 8.dp))
+                noMatch()
+                val grid = rememberLazyGridState()
+                // Each new search shows its matches from the top.
+                LaunchedEffect(grid) { snapshotFlow { query }.drop(1).collect { grid.scrollToItem(0) } }
+                LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize(), grid, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    items(shown, key = { it.uri }) { item -> TrackRow(item, artwork[item.uri], RoundedCornerShape(0.dp), onRemove, choose, plain = true) }
                 }
             }
         }
@@ -734,9 +802,12 @@ fun MusicScreen(
         item {
             songsHeading(Modifier.padding(start = 4.dp, top = 24.dp, bottom = 8.dp))
             if (library.isEmpty()) empty()
+            else Text("Tap a song to start a mix from it.", color = Glass.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+            search(Modifier.padding(bottom = 10.dp))
+            noMatch()
         }
-        itemsIndexed(songs, key = { _, it -> it.uri }) { i, item ->
-            TrackRow(item, artwork[item.uri], groupShape(i, songs.size), onRemove)
+        itemsIndexed(shown, key = { _, it -> it.uri }) { i, item ->
+            TrackRow(item, artwork[item.uri], groupShape(i, shown.size), onRemove, choose)
         }
         item { clear(Modifier.padding(top = 24.dp)) }
     }
@@ -792,7 +863,7 @@ private fun SourceCard(
             Icon(Icons.Filled.Check, null, tint = Glass.OnAccent, modifier = Modifier.size(16.dp))
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text("Remove from FireTheDJ") }, onClick = {
+            DropdownMenuItem(text = { Text("Remove from BPM.ai") }, onClick = {
                 menu = false
                 onRemove()
             })
@@ -820,6 +891,47 @@ private fun AddTile(kind: SourceKind, label: String, modifier: Modifier, onClick
         SourceGlyph(kind)
         Text(label, color = Glass.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
+}
+
+/**
+ * The [songs] that have every word of [query] in their title, artist, genre, language or file name, accents
+ * and case aside; a number also finds songs at that tempo. All of them for a blank query.
+ */
+internal fun searchSongs(songs: List<LibraryItem>, query: String): List<LibraryItem> {
+    val words = plain(query).split(' ').filter { it.isNotBlank() }
+    if (words.isEmpty()) return songs
+    return songs.filter { item ->
+        val info = item.info
+        val text = plain(listOfNotNull(item.name, info?.title, info?.artist, info?.genre, item.language).joinToString(" "))
+        val tempo = info?.let { it.bpm.roundToInt().toString() }
+        words.all { it in text || it == tempo }
+    }
+}
+
+private val ACCENTS = Regex("[\\u0300-\\u036f]")
+private fun plain(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(ACCENTS, "").lowercase()
+
+/** The search over the library's songs; [source] is the one whose songs are listed, null for all. */
+@Composable
+private fun SongSearch(query: String, onQuery: (String) -> Unit, source: String?, modifier: Modifier) {
+    val focus = LocalFocusManager.current
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQuery,
+        singleLine = true,
+        placeholder = { Text(if (source == null) "Title, artist, genre or BPM" else "Search in $source", color = Glass.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        leadingIcon = { Icon(Icons.Filled.Search, "Search your songs", tint = Glass.Muted) },
+        trailingIcon = if (query.isNotEmpty()) ({ TextButton(onClick = { onQuery("") }) { Text("Clear", color = Glass.Muted) } }) else null,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+        shape = RoundedCornerShape(26.dp),
+        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+            focusedTextColor = Glass.Text, unfocusedTextColor = Glass.Text, cursorColor = Glass.Ember,
+            focusedContainerColor = Glass.FillStrong, unfocusedContainerColor = Glass.FillStrong,
+            focusedBorderColor = Glass.Ember, unfocusedBorderColor = Glass.Text.copy(alpha = 0.12f),
+        ),
+        modifier = modifier.fillMaxWidth(),
+    )
 }
 
 /** A folder or playlist: its kind, name, song count (or analysis progress) and a menu to remove it. */
@@ -864,7 +976,7 @@ private fun SourceRow(
             } else {
                 Text(
                     (if (kind == SourceKind.PHONE) "This phone" else "Streams") + " · ${songs(total)}" + languages?.let { " · $it" }.orEmpty(),
-                    color = Glass.Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp),
+                    color = Glass.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
                 )
             }
         }
@@ -875,7 +987,7 @@ private fun SourceRow(
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Filled.MoreVert, null, tint = Glass.Muted) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text("Remove from FireTheDJ") }, onClick = {
+                DropdownMenuItem(text = { Text("Remove from BPM.ai") }, onClick = {
                     menu = false
                     onRemove()
                 })
@@ -905,14 +1017,14 @@ internal fun CrateChip(label: String, selected: Boolean, onClick: () -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TrackRow(item: LibraryItem, art: String?, shape: Shape, onRemove: (String) -> Unit, plain: Boolean = false) {
+private fun TrackRow(item: LibraryItem, art: String?, shape: Shape, onRemove: (String) -> Unit, onChoose: (LibraryItem) -> Unit, plain: Boolean = false) {
     var menu by remember { mutableStateOf(false) }
     val info = item.info
     Box(if (plain) Modifier else Modifier.background(Glass.Fill, shape)) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .combinedClickable(onClick = {}, onLongClick = { menu = true }, onLongClickLabel = "Track options")
+                .combinedClickable(onClick = { onChoose(item) }, onClickLabel = "Mix from this song", onLongClick = { menu = true }, onLongClickLabel = "Track options")
                 .padding(horizontal = 14.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1068,7 +1180,16 @@ internal fun ImportDialog(youTube: Boolean, state: ImportState, onImport: (Strin
         }
         Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (state is ImportState.Done) {
-                SheetButton("Done", primary = true, enabled = true, Modifier.weight(1f), onClose)
+                val start = LocalStartPlaylist.current
+                val added = state.link
+                if (start == null || added == null) SheetButton("Done", primary = true, enabled = true, Modifier.weight(1f), onClose)
+                else {
+                    SheetButton("Done", primary = false, enabled = true, Modifier.weight(1f), onClose)
+                    SheetButton("Start a set", primary = true, enabled = true, Modifier.weight(1f)) {
+                        onClose()
+                        start(added)
+                    }
+                }
             } else {
                 SheetButton("Cancel", primary = false, enabled = true, Modifier.weight(1f), onClose)
                 SheetButton("Add playlist", primary = true, enabled = link.isNotBlank() && !working, Modifier.weight(1f), submit)

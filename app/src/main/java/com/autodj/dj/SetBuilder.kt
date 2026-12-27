@@ -31,7 +31,7 @@ enum class SetPart(val label: String) { WARM_UP("Warm up"), BUILD("Build"), PEAK
  * song), no doubted tempo or key, no tempo jump the decks can't match, nobody back to back, and
  * no artist more than twice in an hour. A pool that can't fill the length gives a shorter set.
  */
-class SetBuilder(songs: List<Song>) {
+class SetBuilder(songs: List<Song>, private val mood: SetEnergy = SetEnergy.PLANNED) {
     /** A song to choose from. [appeal] 0..1: how much it deserves a place (a hit, a liked song). [language]: the one asked for that it is sung in. */
     class Song(val track: TrackInfo, val appeal: Double = 0.5, val liked: Boolean = false, val language: String? = null)
 
@@ -45,6 +45,16 @@ class SetBuilder(songs: List<Song>) {
     private val indexOf = pool.indices.associateBy { pool[it].track.uri }
     private val shape = SetShape(pool.map { it.track })
     private val energy = DoubleArray(n) { shape.energyOf(pool[it].track) }
+
+    /** How badly each song suits the mood asked for. */
+    private val offMood = DoubleArray(n) { mood.mismatch(pool[it].track) }
+
+    /** The arc of a set of [length]: the party one, or for a mood its own level with only a gentle rise and fall. */
+    private fun arc(length: Int): Arc {
+        val party = arcOf(length)
+        val level = mood.level ?: return party
+        return Arc(DoubleArray(length) { (level + (party.energy[it] - 0.5) * MOOD_SWING).coerceIn(0.0, 1.0) }, party.parts)
+    }
 
     /** Each song's artists as numbers, so checking an order compares no text. */
     private val artists: Array<IntArray>
@@ -167,13 +177,14 @@ class SetBuilder(songs: List<Song>) {
     private val beforeLastAt = IntArray(artistCount)
 
     private fun cost(order: IntArray, from: Int, length: Int, avoid: Set<String>): Double {
-        val arc = arcOf(length)
+        val arc = arc(length)
         var sum = 0.0
         for (i in from until order.size) {
             val s = order[i]
             val part = arc.parts[i]
             sum += ENERGY_WEIGHT * abs(energy[s] - arc.energy[i]) * if (part == SetPart.FINISH) 1.5 else 1.0
             sum += (1 - pool[s].appeal) * if (part == SetPart.FINISH) 2 * APPEAL_WEIGHT else APPEAL_WEIGHT
+            sum += MOOD_WEIGHT * offMood[s]
             if (avoid.isNotEmpty() && pool[s].track.uri in avoid) sum += AVOID_COST
             if (i > 0) {
                 sum += mix[order[i - 1]][s]
@@ -245,13 +256,13 @@ class SetBuilder(songs: List<Song>) {
             .map { tried ->
                 val t = pool[tried[at]]
                 val why = (if (at > 0) match(pool[tried[at - 1]].track, t.track) else match(t.track, pool[tried[minOf(1, tried.size - 1)]].track))
-                Pick(t.track, arcOf(now.size).parts[at], energy[tried[at]], why)
+                Pick(t.track, arc(now.size).parts[at], energy[tried[at]], why)
             }
     }
 
     /** The set as shown: each song with its part of the night and why it is there. */
     fun describe(order: List<TrackInfo>): List<Pick> {
-        val arc = arcOf(order.size)
+        val arc = arc(order.size)
         val opens = order.size > 1 && openings.contains((indexOf[order[0].uri] ?: -1) to (indexOf[order[1].uri] ?: -1))
         return order.mapIndexed { i, t ->
             val part = arc.parts[i]
@@ -285,6 +296,10 @@ class SetBuilder(songs: List<Song>) {
 
         private const val ENERGY_WEIGHT = 10.0
         private const val APPEAL_WEIGHT = 1.5
+        private const val MOOD_WEIGHT = 8.0
+
+        /** How far a mood's energy moves over the set, against the party arc's whole range. */
+        private const val MOOD_SWING = 0.3
         private const val AVOID_COST = 3.0
         private const val OPENING_BONUS = 8.0
         private const val SHARE_COST = 12.0

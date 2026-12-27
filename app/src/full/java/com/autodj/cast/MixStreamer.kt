@@ -27,7 +27,7 @@ import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
 /**
- * The mix as a live stream a Chromecast can play: FireTheDJ's own audio output is captured
+ * The mix as a live stream a Chromecast can play: BPM.ai's own audio output is captured
  * (exactly what the listener hears, both decks and every effect), encoded to AAC and served
  * over plain HTTP on the Wi-Fi network as an endless `audio/aac` stream, like internet radio.
  *
@@ -126,7 +126,7 @@ class MixStreamer(private val context: Context, private val onLost: (String) -> 
                     // The capture is gone for good (another app took the screen capture, or Android
                     // ended it); retrying only spins. Report it and stop.
                     Log.w(TAG, "mix capture lost (AudioRecord error $n)")
-                    if (running) onLost("The TV lost the mix: Android stopped FireTheDJ's audio capture")
+                    if (running) onLost("The TV lost the mix: Android stopped BPM.ai's audio capture")
                     break
                 }
                 if (n == 0) continue

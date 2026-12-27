@@ -125,7 +125,7 @@ private fun tvScreenConnected(): Boolean {
 /**
  * Picks where to cast: Chromecasts and Google TVs found on the Wi-Fi (the phone streams the mix
  * to them), or a wireless display (Miracast, Smart View), which Android connects from its own
- * screen-cast settings and FireTheDJ then fills with the visualizer.
+ * screen-cast settings and BPM.ai then fills with the visualizer.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -213,7 +213,7 @@ fun CastDialog(onClose: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 FlameGlyph(Glass.Ember)
-                Text("Have an Android TV? Install FireTheDJ TV and it DJs on its own.", color = Glass.Muted, fontSize = 13.sp)
+                Text("Have an Android TV? Install BPM.ai TV and it DJs on its own.", color = Glass.Muted, fontSize = 13.sp)
             }
             Box(
                 Modifier.padding(top = 6.dp).fillMaxWidth().height(52.dp).glass(RoundedCornerShape(26.dp), Glass.FillStrong)
@@ -255,7 +255,7 @@ private fun openScreenCast(context: android.content.Context) {
 }
 
 /**
- * When a Chromecast connects, asks to capture FireTheDJ's audio (the microphone permission
+ * When a Chromecast connects, asks to capture BPM.ai's audio (the microphone permission
  * covers capturing app audio, then Android's own "start casting?" prompt) and starts the stream.
  */
 @UnstableApi

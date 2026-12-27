@@ -42,7 +42,7 @@ class AnalysisService : Service() {
         val budget = BUDGET_MS - usedToday(this)
         // With the screen off the processor would sleep and analysis would stall.
         wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FireTheDJ:analysis")
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BPM.ai:analysis")
             .apply { acquire(budget.coerceAtLeast(60_000L)) }
         // Background analysis switched off in Settings: analysis carries on only while the app is open.
         scope.launch { AnalysisJobs.settings.collect { if (!it.background) stopSelf() } }

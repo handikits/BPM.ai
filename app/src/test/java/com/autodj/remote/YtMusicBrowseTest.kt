@@ -97,4 +97,15 @@ class YtMusicBrowseTest {
         assertEquals("IN", client.getString("gl"))
         assertEquals("ggMPOg1uX0pmQ0s2V0JRclZs", JSONObject(sent).getString("params"))
     }
+
+    @Test
+    fun readsASongsRadio() {
+        val songs = YtMusicBrowse.parseRadio(org.json.JSONObject("""{"contents":{"playlistPanelRenderer":{"contents":[
+            {"playlistPanelVideoRenderer":{"videoId":"aaaaaaaaaaa","title":{"runs":[{"text":"Levels"}]},"longBylineText":{"runs":[{"text":"Avicii"},{"text":" • "},{"text":"True"}]},
+              "lengthText":{"runs":[{"text":"3:19"}]},"thumbnail":{"thumbnails":[{"url":"https://a/1.jpg","width":60}]}}},
+            {"playlistPanelVideoWrapperRenderer":{"primaryRenderer":{"playlistPanelVideoRenderer":{"videoId":"bbbbbbbbbbb","title":{"runs":[{"text":"Titanium"}]},"shortBylineText":{"runs":[{"text":"David Guetta"}]}}}}},
+            {"automixPreviewVideoRenderer":{}}]}}}"""))
+        assertEquals(listOf("Levels" to "Avicii", "Titanium" to "David Guetta"), songs.map { it.title to it.artist })
+        assertEquals(199.0, songs[0].durationSec!!, 0.0)
+    }
 }

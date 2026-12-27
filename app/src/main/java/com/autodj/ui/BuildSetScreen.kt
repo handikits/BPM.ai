@@ -255,7 +255,7 @@ internal fun Summary(s: BuildState.Ready) {
     }
     Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(26.dp), Glass.FillStrong).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Column {
-            Text(listOfNotNull(s.ask.style, s.ask.tongue).joinToString(" · "), color = Glass.Text, fontSize = 26.sp, lineHeight = 31.sp, fontWeight = FontWeight.ExtraBold)
+            Text(listOfNotNull(s.ask.style, s.ask.feel, s.ask.tongue).joinToString(" · "), color = Glass.Text, fontSize = 26.sp, lineHeight = 31.sp, fontWeight = FontWeight.ExtraBold)
             Text("${songs(s.picks.size)} · $length · ${bpms.min()}–${bpms.max()} BPM", color = Glass.Muted, fontSize = 14.sp)
             if (s.picks.size < asked.songs - 1) Text("Only this many fit without a bad mix.", color = Glass.EmberText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
         }

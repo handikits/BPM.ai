@@ -75,6 +75,12 @@ object Taste {
 
     fun unhide(uri: String, title: String, artist: String) = change { find(hidden, uri, title, artist)?.let { hidden.remove(it.id) } }
 
+    /** Takes over other devices' likes and hidden songs, oldest first. */
+    fun replace(likes: List<Song>, hides: List<Song>) = change {
+        liked = likes.associateByTo(linkedMapOf()) { it.id }
+        hidden = hides.associateByTo(linkedMapOf()) { it.id }
+    }
+
     fun surveyDone(): Boolean = synchronized(lock) { prefs.getBoolean(KEY_SURVEY_DONE, false) }
 
     fun survey(): Survey? = synchronized(lock) {

@@ -14,5 +14,5 @@ dependencyResolutionManagement {
         maven("https://jitpack.io")
     }
 }
-rootProject.name = "AutoDJ"
+rootProject.name = "BPM.ai"
 include(":app")

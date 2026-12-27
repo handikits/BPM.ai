@@ -1,6 +1,5 @@
 package com.autodj.ui
 
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -57,6 +56,7 @@ import com.autodj.dj.EngineState
 import com.autodj.dj.MixMode
 import com.autodj.dj.SetEnergy
 import com.autodj.dj.SetPlanner
+import com.autodj.dj.TempoRange
 import com.autodj.dj.VibePreview
 
 /** Where the Change the vibe choices are shown: each has its own room. */
@@ -161,8 +161,10 @@ fun VibeOptions(vm: DjViewModel, startEnergy: SetEnergy, startMode: MixMode, roo
     val current by vm.vibeLanguages.collectAsStateWithLifecycle()
     var languages by remember { mutableStateOf(current) }
     val choices = remember { vm.vibeLanguageChoices() }
-    val key = energy to languages
-    val computed by produceState<Pair<Any, VibePreview>?>(null, key) { value = key to vm.vibePreview(energy, languages) }
+    val playingTempo by vm.vibeTempo.collectAsStateWithLifecycle()
+    var tempo by remember { mutableStateOf(playingTempo) }
+    val key = Triple(energy, languages, tempo)
+    val computed by produceState<Pair<Any, VibePreview>?>(null, key) { value = key to vm.vibePreview(energy, languages, tempo) }
     // What's shown stays put while a new choice is counted; Apply waits for the answer to this one.
     val shown = computed?.second
     val preview = computed?.takeIf { it.first == key }?.second
@@ -172,7 +174,7 @@ fun VibeOptions(vm: DjViewModel, startEnergy: SetEnergy, startMode: MixMode, roo
         shown.songs.size >= SetPlanner.MIN_VIBE_SONGS -> "${shown.songs.size} of ${shown.total} songs fit"
         else -> "Too few songs fit. Try another choice."
     }
-    val apply = { if (preview != null && vm.applyVibe(energy, mode, languages, preview)) onClose() }
+    val apply = { if (preview != null && vm.applyVibe(energy, mode, languages, preview, tempo)) onClose() }
 
     val style: @Composable (Modifier) -> Unit = { m ->
         Column(m) {
@@ -190,16 +192,26 @@ fun VibeOptions(vm: DjViewModel, startEnergy: SetEnergy, startMode: MixMode, roo
             }
         }
     }
+    val pick = { e: SetEnergy ->
+        energy = e
+        if (e.calm) mode = MixMode.SMOOTH
+    }
+    val tempoRow: @Composable (Modifier) -> Unit = { m ->
+        Column(m) {
+            VibeLabel("TEMPO")
+            TempoPicker(tempo, { tempo = it })
+        }
+    }
     val energyTiles: @Composable () -> Unit = {
         Column {
-            VibeLabel("ENERGY")
+            VibeLabel("ENERGY & MOOD")
             val rows = SetEnergy.entries.filter { it != SetEnergy.BANGERS }.chunked(2)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 rows.forEach { pair ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         pair.forEach { e ->
                             val focus = if (first != null && e == energy) Modifier.focusRequester(first) else Modifier
-                            VibeTile(e.label, e.hint, e == energy, room.tile, room, Modifier.weight(1f).then(focus)) { energy = e }
+                            VibeTile(e.label, e.hint, e == energy, room.tile, room, Modifier.weight(1f).then(focus)) { pick(e) }
                         }
                     }
                 }
@@ -217,6 +229,7 @@ fun VibeOptions(vm: DjViewModel, startEnergy: SetEnergy, startMode: MixMode, roo
     val options: @Composable () -> Unit = {
         heading()
         energyTiles()
+        tempoRow(Modifier)
         style(Modifier)
         if (choices.size > 1) languagesRow(Modifier)
     }
@@ -228,15 +241,17 @@ fun VibeOptions(vm: DjViewModel, startEnergy: SetEnergy, startMode: MixMode, roo
         }
     }
     if (room == VibeRoom.SIDE) {
-        // Two columns with everything in view: no scrolling, and Cancel and Apply always on screen.
+        // Two columns, each scrolling if it must; Cancel and Apply always on screen.
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Change the vibe", color = Glass.Text, fontSize = room.heading, fontWeight = FontWeight.ExtraBold)
             Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                Column(Modifier.weight(1f)) { energyTiles() }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { energyTiles() }
                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(room.gap)) {
-                    style(Modifier)
-                    if (choices.size > 1) languagesRow(Modifier)
-                    Spacer(Modifier.weight(1f))
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(room.gap)) {
+                        tempoRow(Modifier)
+                        style(Modifier)
+                        if (choices.size > 1) languagesRow(Modifier)
+                    }
                     detail(Modifier)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         VibeButton("Cancel", false, true, 48.dp, Modifier.weight(1f), onClose)

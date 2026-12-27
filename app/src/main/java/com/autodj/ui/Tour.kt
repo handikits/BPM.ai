@@ -106,15 +106,15 @@ fun Modifier.tourTarget(key: String): Modifier {
 
 /** The phone app's tour for a new user: the whole app as it is now. [stems]: the phone can run stem separation. */
 fun phoneTour(stems: Boolean) = listOfNotNull(
-    TourStep(null, "Welcome to FireTheDJ", "Your AI DJ. Here's a one-minute tour.", art = TourArt.WELCOME),
+    TourStep(null, "Welcome to BPM.ai", "Your AI DJ. Here's a one-minute tour.", art = TourArt.WELCOME),
     TourStep("tab_music", "Add your music", "The Music tab: a folder on this phone, Stream, or a link. Each song is analysed once for tempo, key, drops, vocals, language and genre."),
     TourStep("stream", "Stream", "YT Music, Spotify and Apple Music playlists, with one search across all three. Spotify and Apple Music songs play from YouTube: no account needed.", TourScreen.MUSIC),
     TourStep("tabbar", "Slide between tabs", "Tap a tab, or press and slide along the bar: the glass follows your finger and opens the tab you let go on. Sideways, slide up and down the rail."),
-    TourStep("set", "Your set", "What the crate you pick will make: its songs, hours and tempo range. Choose Smooth or Trickster here, then Start, and FireTheDJ takes it from there."),
+    TourStep("set", "Your set", "What the crate you pick will make: its songs, hours and tempo range. Choose Smooth or Trickster here, then Start, and BPM.ai takes it from there."),
     TourStep("crates", "Pick a crate", "Songs sort themselves into genre crates, each with a few of its covers. One crate keeps the party in one style; All genres moves across them. All music picks a folder or playlist."),
     TourStep("mode", "Smooth or Trickster", "Smooth blends long and clean. Trickster drops a trick about every 30 seconds: rolls, bass kills, scratches, word loops, and sounds that suit each song's language."),
     TourStep("tab_now", "Now Playing", "The record, the next mix and skip: tap it to mix out at the next phrase, again for the next bar. While a set plays, Mix and Music show it in a mini player too. Turn the phone sideways for two decks and the effects, live."),
-    TourStep(null, "Pick a look", "Full-screen visualizers from Now Playing. Tap the screen while one plays to pick another; FireTheDJ remembers it.", art = TourArt.LOOKS),
+    TourStep(null, "Pick a look", "Full-screen visualizers from Now Playing. Tap the screen while one plays to pick another; BPM.ai remembers it.", art = TourArt.LOOKS),
     if (!com.autodj.BuildConfig.CASTING) null else TourStep("cast", "Take it to the TV", "Cast to a Chromecast or smart TV, and the visualizers fill the big screen."),
     TourStep("settings", "Settings", "Light, dark or as your phone is set, analysis in the background, updates and what's new, and stem separation."),
     if (stems) STEMS_STEP else null,
@@ -129,7 +129,7 @@ private val STEMS_STEP = TourStep(
 
 /** What's new on the phone since 1.3, oldest first: each step shows once, to people who had an earlier version. */
 private val PHONE_WHATS_NEW = listOf(
-    TourStep(null, "Lyrics on screen", "Starlight puts the song's words on the visualizer, in time with the singing. And when two songs share a word, FireTheDJ can mix on it.", since = "1.3.0"),
+    TourStep(null, "Lyrics on screen", "Starlight puts the song's words on the visualizer, in time with the singing. And when two songs share a word, BPM.ai can mix on it.", since = "1.3.0"),
     TourStep("mode", "Trickster, rebuilt", "A trick about every 30 seconds: bass kills that slam back on the drop, rising rolls, tape stops, key lifts, and Latin, Arabic and Indian sounds that follow each song's language.", since = "1.4.0"),
     TourStep("tab_now", "Skip", "On Now Playing, next to play: the song mixes out at its next phrase; tap again for the next bar. Headphone and car next buttons do the same.", since = "1.4.0"),
     TourStep("tab_now", "Turn it sideways", "Now Playing shows both decks, the mix and the effects as they play. There's a new look, Acid Trip, and effect names now show only on Club and LED Field.", since = "1.5.0"),
@@ -141,7 +141,7 @@ private val PHONE_WHATS_NEW = listOf(
     TourStep("tabbar", "Slide between tabs", "Press and slide along the tab bar: the glass follows your finger and opens the tab you let go on.", since = "2.0.0"),
     TourStep("tab_now", "Effects, live", "Sideways, the Effects box shows the effect playing now, what's next and every effect in the mix. Mix and Music show the set in a mini player.", since = "2.0.0"),
     TourStep(null, "Pick a look", "The visualizer's looks are pictures now: tap the screen while one plays and choose.", since = "2.0.0", art = TourArt.LOOKS),
-    TourStep(null, "Build me a set", "On Mix: pick a genre, a length and a language. FireTheDJ finds the songs, checks each one and puts the best in order.", since = "2.7.0"),
+    TourStep(null, "Build me a set", "On Mix: pick a genre, a length and a language. BPM.ai finds the songs, checks each one and puts the best in order.", since = "2.7.0"),
     TourStep(null, "Two lyric looks", "Open the visualizer from Now Playing and pick Starlight to fly through the words, or Constellation to see each one become a star.", since = "2.8.0"),
 )
 
@@ -155,7 +155,7 @@ fun phoneWhatsNew(lastSeen: String, stems: Boolean) = whatsNew(PHONE_WHATS_NEW.f
 fun whatsNew(steps: List<TourStep>, lastSeen: String): List<TourStep> {
     val fresh = steps.filter { com.autodj.update.Updates.newer(it.since, lastSeen) }
     if (fresh.isEmpty()) return emptyList()
-    return listOf(TourStep(null, "What's new in FireTheDJ", "A quick look at what's changed since your last tour. Skip any time.")) + fresh
+    return listOf(TourStep(null, "What's new in BPM.ai", "A quick look at what's changed since your last tour. Skip any time.")) + fresh
 }
 
 /** Whether the first-launch tour has been shown (or skipped) on this device, per app. */
@@ -331,7 +331,7 @@ private fun WelcomeArt(tv: Boolean) {
     }
 }
 
-/** What FireTheDJ does, in three lines, under the welcome. */
+/** What BPM.ai does, in three lines, under the welcome. */
 @Composable
 private fun WelcomePromises(tv: Boolean) {
     Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

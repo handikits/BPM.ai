@@ -123,7 +123,7 @@ data class AppleMusicCard(
 data class AppleMusicSection(val title: String, val cards: List<AppleMusicCard>)
 
 /**
- * Apple Music's curated playlists FireTheDJ offers, by section. Like Spotify, Apple Music has no
+ * Apple Music's curated playlists BPM.ai offers, by section. Like Spotify, Apple Music has no
  * public way to list them without signing in, so they're a fixed list: each was checked against
  * its public page in the Indian store (2026-11-04). Apple refreshes their songs; a retired
  * playlist fails to import and should be dropped here.

@@ -78,6 +78,16 @@ class AnalysisCache(context: Context) {
         fileFor(t.uri).writeText(o.toString())
     }
 
+    /** A song's analysis as it is saved, for another device; null when there is none of this [VERSION]. */
+    fun saved(uri: String): String? = fileFor(uri).takeIf { it.exists() }?.let { f -> runCatching { f.readText() }.getOrNull() }
+        ?.takeIf { runCatching { JSONObject(it).optInt("version") }.getOrNull() == VERSION }
+
+    /** Keeps an analysis made on another device, unless the song has one here. */
+    fun addSaved(uri: String, analysis: String) {
+        val file = fileFor(uri)
+        if (!file.exists()) file.writeText(analysis)
+    }
+
     /** Forgets one track's analysis, so it is analysed again. */
     fun remove(uri: String) {
         fileFor(uri).delete()
@@ -93,7 +103,7 @@ class AnalysisCache(context: Context) {
         return File(dir, "$hash.json")
     }
 
-    private companion object {
+    companion object {
         // 2: genre family/confidence and audio features. 3: generic tags defer to audio; tempo octave check.
         // 4: key, per-bar vocalness, hook. 5: key confidence against clashing keys only. 6: chroma from 130 Hz, per-frame normalised. 7: hook uses log chroma. 8: local tempo map. 9: main tempo = dominant local tempo.
         const val VERSION = 9

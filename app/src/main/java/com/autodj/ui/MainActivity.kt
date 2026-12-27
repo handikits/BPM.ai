@@ -88,6 +88,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Once the first screen is up: what other devices did since.
+        window.decorView.postDelayed({ com.autodj.sync.DriveSync.sync(unlessWithinMs = 60_000) }, 3000)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) com.autodj.sync.DriveSync.sync()
+    }
+
     /** Back from Android's "Install unknown apps" screen: an update waiting on it starts downloading. */
     override fun onResume() {
         super.onResume()

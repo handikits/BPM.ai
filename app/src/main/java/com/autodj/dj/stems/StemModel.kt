@@ -18,7 +18,7 @@ import java.security.MessageDigest
 
 /**
  * The separation model: Demucs htdemucs (MIT), exported for 3.9 s chunks. It isn't in the app;
- * it's downloaded once, on request, from FireTheDJ's GitHub release, checked against its
+ * it's downloaded once, on request, from BPM.ai's GitHub release, checked against its
  * checksum, and kept in the app's own storage, where updates leave it alone.
  */
 object StemModel {

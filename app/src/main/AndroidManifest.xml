@@ -8,12 +8,20 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Long sets with the screen off: whether there is a connection, and asking to be left out of battery saving. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- Support over UPI: to see whether any UPI app can take the payment link. -->
     <queries>
+        <!-- Equalizer apps, to tell them when the music starts, and the phone's equalizer screen. -->
         <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="upi" />
+            <action android:name="android.media.action.OPEN_AUDIO_EFFECT_CONTROL_SESSION" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.CLOSE_AUDIO_EFFECT_CONTROL_SESSION" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
         </intent>
     </queries>
 
@@ -21,9 +29,9 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="FireTheDJ"
-        android:theme="@style/Theme.FireTheDJ">
-        <!-- The launcher activity is per app: src/phone and src/tv each declare their own. -->
+        android:label="BPM.ai"
+        android:theme="@style/Theme.Bpm">
+        <!-- The launcher activity is declared in src/phone. -->
 
         <service
             android:name=".dj.MixService"
@@ -43,10 +51,17 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Plays saved mixes. -->
+        <service
+            android:name=".record.SavedMixPlayer"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
 
-
-
-        <!-- Marks FireTheDJ as an Android Auto media app. -->
+        <!-- Marks BPM.ai as an Android Auto media app. -->
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />

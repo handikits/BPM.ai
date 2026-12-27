@@ -9,6 +9,7 @@ import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -23,16 +24,19 @@ import kotlinx.coroutines.launch
 class EnginePlayer(
     private val engine: MixEngine,
     scope: CoroutineScope,
+    /** What is being got ready before a set can start, shown in the car meanwhile. */
+    private val preparing: StateFlow<String?>,
     private val onPlayCrate: (mediaId: String) -> Unit,
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
     init {
         // Engine state ticks every few ms; only re-read when something the session shows changes.
         scope.launch {
             engine.state
-                .map { listOf(it.running, it.paused, it.index, it.set, it.next != null) }
+                .map { listOf(it.running, it.paused, it.index, it.set, it.next != null, it.waiting) }
                 .distinctUntilChanged()
                 .collect { invalidateState() }
         }
+        scope.launch { preparing.collect { invalidateState() } }
     }
 
     override fun getState(): State {
@@ -58,22 +62,31 @@ class EnginePlayer(
         val builder = State.Builder()
             .setAvailableCommands(commands)
             .setPlayWhenReady(s.running && !s.paused, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        val wait = preparing.value
+        if (!s.running && wait != null) {
+            val item = MediaItem.Builder().setMediaId("preparing").setMediaMetadata(MediaMetadata.Builder().setTitle(wait).setArtist("BPM.ai").build()).build()
+            return builder.setPlayWhenReady(true, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST).setPlaybackState(STATE_BUFFERING)
+                .setPlaylist(listOf(MediaItemData.Builder("preparing").setMediaItem(item).build())).build()
+        }
         if (!s.running || s.set.isEmpty()) {
             return builder.setPlaybackState(STATE_IDLE).build()
         }
+        // A song the listener asked for again is in the set twice; the session wants each entry told apart.
+        val times = HashMap<String, Int>()
         val playlist = s.set.map { t ->
+            val again = times.merge(t.uri, 1, Int::plus)!!
             val metadata = MediaMetadata.Builder()
                 .setTitle(t.title)
                 .setArtist(t.artist.ifBlank { null })
                 .setGenre(t.genre.ifBlank { null })
                 .build()
-            MediaItemData.Builder(t.uri)
+            MediaItemData.Builder(if (again == 1) t.uri else "${t.uri}#$again")
                 .setMediaItem(MediaItem.Builder().setMediaId(t.uri).setMediaMetadata(metadata).build())
                 .setDurationUs((t.durationSec * 1_000_000).toLong())
                 .build()
         }
         return builder
-            .setPlaybackState(STATE_READY)
+            .setPlaybackState(if (s.waiting) STATE_BUFFERING else STATE_READY)
             .setPlaylist(playlist)
             .setCurrentMediaItemIndex(s.index.coerceIn(0, playlist.size - 1))
             .setContentPositionMs { (engine.positionSec * 1000).toLong() }

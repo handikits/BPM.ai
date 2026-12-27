@@ -1,4 +1,4 @@
-# adi_wav: how they transition, and what FireTheDJ needs to match it
+# adi_wav: how they transition, and what BPM.ai needs to match it
 
 Researched 2026-10-28. Subject: ADI, Instagram [@adi_wav](https://www.instagram.com/adi_wav/). They/them is used throughout because no source states pronouns.
 
@@ -80,7 +80,7 @@ Patterns 1–3 rest on adi_wav-specific evidence. Patterns 4–6 are **general**
 
 ---
 
-## 5. How FireTheDJ can reach that level
+## 5. How BPM.ai can reach that level
 
 Checked against the current code (working tree, 2026-10-28). Ranked by value. No vocal-tag or voice-drop features are proposed.
 

@@ -70,12 +70,14 @@ import androidx.media3.common.util.UnstableApi
 import com.autodj.analysis.Genres
 import com.autodj.analysis.Languages
 import com.autodj.dj.SetBuilder
+import com.autodj.dj.SetEnergy
 import com.autodj.dj.SetLength
+import com.autodj.dj.TempoRange
 import com.autodj.dj.SetPart
 import com.autodj.remote.YouTubeStreams
 
 /**
- * Build me a set's three questions, a screen each: genres, length, languages. [onBuild] gets the answers.
+ * Build me a set's four questions, a screen each: genres, mood and tempo, length, languages. [onBuild] gets the answers.
  * The phone and the TV both show this; with a [remote] each screen starts on its first answer.
  */
 @UnstableApi
@@ -87,26 +89,36 @@ fun SetQuestions(maker: SetMaker, artwork: Map<String, String>, onBuild: (SetAsk
     var bangers by rememberSaveable { mutableStateOf(false) }
     var length by rememberSaveable { mutableStateOf(SetLength.ONE_HOUR) }
     var languages by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var mood by rememberSaveable { mutableStateOf(SetEnergy.PLANNED) }
+    var slowest by rememberSaveable { mutableIntStateOf(TempoRange.LOWEST) }
+    var fastest by rememberSaveable { mutableIntStateOf(TempoRange.HIGHEST) }
+    val tempo = TempoRange(slowest, fastest)
     // In the order they are shown, so the same answers always read the same.
-    val ask = SetAsk(SetMaker.GENRES.filter { it in genres }, length, SetMaker.LANGUAGES.filter { it in languages }, bangers)
+    val ask = SetAsk(SetMaker.GENRES.filter { it in genres }, length, SetMaker.LANGUAGES.filter { it in languages }, bangers, mood, tempo)
     val back: () -> Unit = { if (step > 0) step -= 1 else onBack() }
     BackHandler(onBack = back)
     if (remote) LaunchedEffect(step) { runCatching { first.requestFocus() } }
     when (step) {
         0 -> Question(
-            0, "What are we dancing to?", "Pick one or mix a few.", back,
+            0, "What do you want to hear?", "Pick one or mix a few.", back,
             button = if (genres.isEmpty()) "Pick a genre" else "Next · ${genres.size} genre${if (genres.size == 1) "" else "s"}",
             enabled = genres.isNotEmpty(), onButton = { step = 1 },
             above = { OnlyBangersRow(bangers, { bangers = it }, Modifier.remoteFocus(RoundedCornerShape(16.dp)), hint = "The hits everyone knows") },
         ) { columns ->
             Grid(SetMaker.GENRES, columns) { g, m -> GenreCard(g, g in genres, maker, artwork, m.firstAt(first, g == SetMaker.GENRES.first())) { genres = genres.toggled(g) } }
         }
-        1 -> Question(1, "How long is the party?", "The DJ paces the set to fit.", back, "Next · ${length.phrase}", onButton = { step = 2 }) { columns ->
+        1 -> Question(1, "What's the mood?", "It decides which songs are found and how they are mixed.", back, "Next · ${mood.moodName}", onButton = { step = 2 }) { columns ->
+            Column(Modifier.selectableGroup()) { Grid(SetEnergy.MOODS, columns) { e, m -> MoodCard(e, e == mood, m.remoteFocus(CARD).firstAt(first, e == mood)) { mood = e } } }
+            Text("Tempo", color = Glass.Text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 10.dp).semantics { heading() })
+            TempoPicker(tempo, { slowest = it.min; fastest = it.max })
+            if (!tempo.isAny) Text("A song's tempo is only known once it has been heard, so a narrow range takes longer to fill.", color = Glass.Muted, fontSize = 13.sp, lineHeight = 18.sp)
+        }
+        2 -> Question(2, "How long should it be?", "The DJ paces the set to fit.", back, "Next · ${length.spoken}", onButton = { step = 3 }) { columns ->
             Column(Modifier.selectableGroup()) {
                 Grid(SetLength.entries, columns / 2) { l, m -> LengthCard(l, l == length, m.firstAt(first, l == length)) { length = l } }
             }
         }
-        else -> Question(2, "Who should be singing?", "Pick one or mix a few languages.", back, "Build my set", onButton = { onBuild(ask) }) { columns ->
+        else -> Question(3, "Who should be singing?", "Pick one or mix a few languages.", back, "Build my set", onButton = { onBuild(ask) }) { columns ->
             AnyLanguage(languages.isEmpty(), Modifier.focusRequester(first)) { languages = emptyList() }
             Grid(SetMaker.LANGUAGES, columns) { l, m -> LanguageCard(l, l in languages, m) { languages = languages.toggled(l) } }
             val online = remember { YouTubeStreams.supported() }
@@ -146,8 +158,8 @@ private fun Question(
         Column(Modifier.widthIn(max = 900.dp).fillMaxSize().padding(horizontal = 16.dp)) {
             Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 GlassIconButton("Back", size = 48.dp, modifier = Modifier.remoteFocus(CircleShape), onClick = onBack) { Icon(Icons.Filled.KeyboardArrowLeft, null, tint = Glass.Text) }
-                StepBar(step, 3, Modifier.weight(1f))
-                Text("${step + 1} of 3", color = Glass.Muted, fontSize = 14.sp, modifier = Modifier.clearAndSetSemantics {})
+                StepBar(step, 4, Modifier.weight(1f))
+                Text("${step + 1} of 4", color = Glass.Muted, fontSize = 14.sp, modifier = Modifier.clearAndSetSemantics {})
             }
             val heading = @Composable {
                 Column(Modifier.padding(top = 18.dp, bottom = 14.dp)) {

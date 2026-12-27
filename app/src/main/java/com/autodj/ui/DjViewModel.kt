@@ -1,9 +1,19 @@
 package com.autodj.ui
 
+import kotlinx.coroutines.delay
+import com.autodj.sync.SyncHost
+import com.autodj.sync.DriveSync
+import kotlinx.coroutines.sync.withLock
+import com.autodj.dj.SetLength
+import com.autodj.dj.LearnedTaste
+import com.autodj.dj.SetPlanner
+import com.autodj.dj.SetOrder
+import com.autodj.dj.Alike
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
@@ -22,7 +32,11 @@ import com.autodj.dj.MixService
 import com.autodj.dj.SetBuilder
 import com.autodj.dj.SetEnergy
 import com.autodj.dj.SfxDressing
+import com.autodj.dj.OnTheGo
+import com.autodj.dj.SetKeeper
+import com.autodj.dj.SongPick
 import com.autodj.dj.Taste
+import com.autodj.dj.TempoRange
 import com.autodj.dj.VibePreview
 import com.autodj.model.TrackInfo
 import com.autodj.remote.ImportResult
@@ -41,9 +55,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -69,7 +84,7 @@ data class MusicFolder(val uri: String, val name: String, val tracks: Set<String
 sealed interface ImportState {
     data object Idle : ImportState
     data object Working : ImportState
-    data class Done(val name: String, val tracks: Int, val missing: Int = 0) : ImportState
+    data class Done(val name: String, val tracks: Int, val missing: Int = 0, val link: String? = null) : ImportState
     data class Failed(val reason: String) : ImportState
 }
 
@@ -116,17 +131,45 @@ class DjViewModel(app: Application) : AndroidViewModel(app), TrackSink {
     fun setOnlyBangers(on: Boolean) {
         _onlyBangers.value = on
         prefs.edit().putBoolean(KEY_BANGERS, on).apply()
+        // Big songs only is a mood of its own.
+        if (on && _mood.value != SetEnergy.PLANNED) setMood(SetEnergy.PLANNED)
     }
+
+    private val _mood = MutableStateFlow(SetEnergy.MOODS.firstOrNull { it.name == prefs.getString(KEY_MOOD, null) } ?: SetEnergy.PLANNED)
+
+    /** The mood sets start in; as planned is the party arc. */
+    val mood: StateFlow<SetEnergy> = _mood
+
+    fun setMood(m: SetEnergy) {
+        _mood.value = m
+        prefs.edit().putString(KEY_MOOD, m.name).apply()
+        if (m != SetEnergy.PLANNED && _onlyBangers.value) setOnlyBangers(false)
+    }
+
+    private val _tempo = MutableStateFlow(TempoRange(prefs.getInt(KEY_TEMPO_MIN, TempoRange.LOWEST), prefs.getInt(KEY_TEMPO_MAX, TempoRange.HIGHEST)))
+
+    /** The tempos sets are started with. */
+    val tempo: StateFlow<TempoRange> = _tempo
+
+    fun setTempo(t: TempoRange) {
+        _tempo.value = t
+        prefs.edit().putInt(KEY_TEMPO_MIN, t.min).putInt(KEY_TEMPO_MAX, t.max).apply()
+    }
+
+    private val _vibeTempo = MutableStateFlow(TempoRange.ANY)
+
+    /** The tempos of the set playing now. */
+    val vibeTempo: StateFlow<TempoRange> = _vibeTempo
 
     private val _vibeLanguages = MutableStateFlow<Set<String>>(emptySet())
 
     /** The languages picked in Change the vibe; empty means all of them. */
     val vibeLanguages: StateFlow<Set<String>> = _vibeLanguages
 
-    private fun languageKeep(languages: Set<String>): (TrackInfo) -> Boolean {
-        if (languages.isEmpty()) return { true }
+    private fun vibeKeep(languages: Set<String>, tempo: TempoRange): (TrackInfo) -> Boolean {
+        if (languages.isEmpty()) return { tempo.has(it.bpm) }
         val by = _library.value.associate { it.uri to it.language }
-        return { by[it.uri] in languages }
+        return { by[it.uri] in languages && tempo.has(it.bpm) }
     }
 
     /** The commonest languages among the songs still to come. */
@@ -135,11 +178,12 @@ class DjViewModel(app: Application) : AndroidViewModel(app), TrackSink {
         return engine.vibePool().mapNotNull { by[it.uri] }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(4).map { it.key }
     }
 
-    suspend fun vibePreview(energy: SetEnergy, languages: Set<String>): VibePreview = engine.vibePreview(energy, languageKeep(languages))
+    suspend fun vibePreview(energy: SetEnergy, languages: Set<String>, tempo: TempoRange = TempoRange.ANY): VibePreview = engine.vibePreview(energy, vibeKeep(languages, tempo))
 
     /** Re-picks the songs after the playing one. False, with nothing changed, when too few fit. */
-    fun applyVibe(energy: SetEnergy, mode: MixMode, languages: Set<String>, preview: VibePreview): Boolean {
-        if (!engine.changeVibe(energy, mode, languageKeep(languages), preview)) return false
+    fun applyVibe(energy: SetEnergy, mode: MixMode, languages: Set<String>, preview: VibePreview, tempo: TempoRange = TempoRange.ANY): Boolean {
+        if (!engine.changeVibe(energy, mode, vibeKeep(languages, tempo), preview)) return false
+        _vibeTempo.value = tempo
         _vibeLanguages.value = languages
         val by = _library.value.associate { it.uri to it.language }
         _setLanguage.value = Languages.ofSet(preview.songs.map { by[it.uri] })
@@ -231,10 +275,333 @@ class DjViewModel(app: Application) : AndroidViewModel(app), TrackSink {
         importOrigin = origin
         viewModelScope.launch {
             _importState.value = when (val r = withContext(Dispatchers.IO) { importer.import(link) }) {
-                is ImportResult.Imported -> ImportState.Done(r.playlist.name, r.playlist.tracks.size, r.playlist.missing)
+                is ImportResult.Imported -> ImportState.Done(r.playlist.name, r.playlist.tracks.size, r.playlist.missing, r.playlist.link)
                 is ImportResult.Failed -> ImportState.Failed(r.reason)
             }
         }
+    }
+
+    // ---- the listener at the desk: tempo, the next song, the next mix ----
+
+    private val _tempoPush = MutableStateFlow(prefs.getFloat(KEY_PUSH, -1f).takeIf { it >= 0 }?.toDouble())
+
+    /** How far each song is pushed in tempo (0.04 = 4%); null leaves it to the DJ. */
+    val tempoPush: StateFlow<Double?> = _tempoPush
+
+    fun setTempoPush(by: Double?) {
+        _tempoPush.value = by
+        engine.tempoPush = by
+        prefs.edit().putFloat(KEY_PUSH, by?.toFloat() ?: -1f).apply()
+    }
+
+    private val _fadeMismatch = MutableStateFlow(prefs.getBoolean(KEY_FADE, true))
+
+    /** Songs whose beats can't be matched just fade into each other. */
+    val fadeMismatch: StateFlow<Boolean> = _fadeMismatch
+
+    fun setFadeMismatch(on: Boolean) {
+        _fadeMismatch.value = on
+        engine.fadeMismatch = on
+        prefs.edit().putBoolean(KEY_FADE, on).apply()
+    }
+
+    init {
+        engine.tempoPush = _tempoPush.value
+        engine.fadeMismatch = _fadeMismatch.value
+    }
+
+    /** What is being got ready ("Getting “Levels” ready…"), or null. */
+    private val _preparing = MutableStateFlow<String?>(null)
+    val preparing: StateFlow<String?> = _preparing
+    private var prepareJob: kotlinx.coroutines.Job? = null
+
+    private fun tell(text: String) = Toast.makeText(getApplication(), text, Toast.LENGTH_LONG).show()
+
+    /** Makes a song the next one in the playing set; a song from YouTube is heard through first, which takes a moment. */
+    fun playNext(pick: SongPick) = prepare(pick) { info ->
+        // Once a mix has begun, the choice is for the one after it.
+        val under = engine.state.value.let { s -> s.next?.takeIf { !s.canChooseNext && it.uri != info.uri } }
+        val title = displayTitle(info.title, info.artist)
+        tell(if (!engine.playNext(info)) "That song is playing now" else if (under == null) "Next: $title" else "$title plays after ${displayTitle(under.title, under.artist)}")
+    }
+
+    private val _followAdds = MutableStateFlow(prefs.getBoolean(KEY_FOLLOW, true))
+
+    /** A song added to the playing set turns the set towards songs like it; off, only the song joins. */
+    val followAdds: StateFlow<Boolean> = _followAdds
+
+    fun setFollowAdds(on: Boolean) {
+        _followAdds.value = on
+        prefs.edit().putBoolean(KEY_FOLLOW, on).apply()
+    }
+
+    /** The songs the playing set ([seedsFor]) was last turned towards. */
+    private var seeds: List<TrackInfo> = emptyList()
+    private var seedsFor: String? = null
+
+    /** Adds a song to the playing set: for the DJ to place, or ([followAdds]) with the set turning towards songs like it. */
+    fun addToSet(pick: SongPick) = prepare(pick, alone = false) { info ->
+        val state = engine.state.value
+        val title = displayTitle(info.title, info.artist)
+        val coming = state.toCome().any { it.uri == info.uri }
+        if (state.current?.uri == info.uri) return@prepare tell("$title is playing now")
+        if (coming && !_followAdds.value) return@prepare tell("$title is in the set already")
+        engine.addTracks(listOf(info), picked = true)
+        if (_followAdds.value) viewModelScope.launch { turnTowards(info) } else tell("$title joins the set")
+    }
+
+    /** Turns the songs to come towards [seed]: it plays after the next song, then those like it, the library's and some of YouTube Music's. */
+    private suspend fun turnTowards(seed: TrackInfo) {
+        val state = engine.state.value
+        val set = state.crate
+        if (seedsFor != set) seeds = emptyList()
+        seedsFor = set
+        val toCome = state.toCome()
+        seeds = seeds.filter { s -> s.uri != seed.uri && toCome.any { it.uri == s.uri } } + seed
+        val towards = seeds
+        val had = (state.set + toCome).mapTo(HashSet()) { it.uri }
+        val names = (state.set + toCome).mapTo(HashSet()) { Taste.matchOf(it.title, it.artist) }
+        fun new(uri: String, title: String, artist: String) =
+            uri !in had && !engine.isRemoved(uri) && Taste.matchOf(title, artist).let { it.isEmpty() || it !in names }
+        val mine = _library.value.mapNotNull { it.info }.filter { !Taste.isHidden(it) && _tempo.value.has(it.bpm) && new(it.uri, it.title, it.artist) }
+        val order = withContext(Dispatchers.Default) {
+            val like = mine.filter { Alike.belongs(seed, it) }.sortedBy { Alike.distance(seed, it) }.take(LIKE_ADDED)
+            SetOrder.towards(toCome, towards, like) { from, songs -> SetPlanner.upcoming(from, songs, liking = LearnedTaste::of) }
+        }
+        // Another song added meanwhile has turned the set further.
+        if (!engine.state.value.running || engine.state.value.crate != set || seeds !== towards) return
+        engine.arrange(order)
+        tell("${displayTitle(seed.title, seed.artist)} joins, with songs like it after it")
+        if (!YouTubeStreams.supported() || set == OnTheGo.ownSet) return
+        val found = runCatching { withContext(Dispatchers.IO) { OnTheGo.similar(SongPick(seed)) } }
+            .onFailure { Log.w("AutoDJ", "songs like the added one: ${it.message}") }.getOrDefault(emptyList())
+            .filter { new(it.streamUrl, it.title, it.artist) }.take(LIKE_ADDED)
+        val same = { engine.state.value.let { it.running && it.crate == set } && _followAdds.value }
+        if (found.isEmpty() || !same()) return
+        OnTheGo.keep(getApplication(), "firethedj:found", "Found while mixing", found)
+        for (t in found) {
+            val info = OnTheGo.analysed(t.streamUrl) ?: continue
+            if (!same()) return
+            val now = engine.state.value
+            if (engine.isRemoved(info.uri) || now.set.any { it.uri == info.uri } || !_tempo.value.has(info.bpm) || !Alike.belongs(seed, info)) continue
+            engine.arrange(SetOrder.placed(now.toCome(), info, listOf(seed)))
+        }
+    }
+
+    /** Puts the songs to come in this order. */
+    fun arrange(order: List<TrackInfo>) = engine.arrange(order)
+
+    /** Takes a song out of the songs to come. */
+    fun removeFromSet(t: TrackInfo) = engine.remove(t)
+
+    /** Gets a song analysed, then [use]s it. The latest one wins, unless it doesn't stand [alone]: then each is seen through. */
+    private fun prepare(pick: SongPick, alone: Boolean = true, use: (TrackInfo) -> Unit) {
+        val ready = pick.info ?: _library.value.firstOrNull { it.uri == pick.uri }?.info
+        if (ready != null) return use(ready)
+        val remote = pick.remote ?: return tell("That song is still being analysed")
+        val set = engine.state.value.crate
+        keepPicked(listOf(remote))
+        if (alone) prepareJob?.cancel()
+        prepareJob = viewModelScope.launch {
+            _preparing.value = "Getting “${pick.title}” ready…"
+            try {
+                val info = OnTheGo.analysed(pick.uri)
+                when {
+                    info == null -> tell("“${pick.title}” couldn't be played")
+                    // The set it was meant for has ended.
+                    !engine.state.value.running || engine.state.value.crate != set -> Unit
+                    else -> use(info)
+                }
+            } finally {
+                if (prepareJob === coroutineContext[kotlinx.coroutines.Job]) _preparing.value = null
+            }
+        }
+    }
+
+    /** Keeps a song in the library, to be mixed later. */
+    fun save(pick: SongPick) {
+        pick.remote?.let { keepPicked(listOf(it)) }
+        tell("“${pick.title}” is in your music, under Songs you picked")
+    }
+
+    /** Starts a set of the listener's favourites and songs like them. */
+    fun mixMyTaste(onPlaying: () -> Unit) {
+        prepareJob?.cancel()
+        prepareJob = viewModelScope.launch {
+            var link: String? = null
+            try {
+                _preparing.value = "Finding songs you'll like…"
+                link = withContext(Dispatchers.IO) { OnTheGo.fromTaste(getApplication()) }
+                if (link == null) return@launch tell("Couldn't reach YouTube Music for songs you'd like")
+                OnTheGo.keepTaste(getApplication())
+                _folders.first { l -> l.any { it.uri == link } }
+            } finally {
+                if (prepareJob === coroutineContext[kotlinx.coroutines.Job]) _preparing.value = null
+            }
+            link?.let { startPlaylist(it, onPlaying) }
+        }
+    }
+
+    /** Songs the listener found one by one stay in the library, under one source. */
+    private fun keepPicked(songs: List<RemoteTrack>) = OnTheGo.keep(getApplication(), "firethedj:picked", "Songs you picked", songs)
+
+    /** What Discover shows, and the song it is for. */
+    class Discovered(val seed: SongPick, val songs: Loadable<List<SongPick>>)
+
+    private val _discovered = MutableStateFlow<Discovered?>(null)
+    val discovered: StateFlow<Discovered?> = _discovered
+    private var discoverJob: kotlinx.coroutines.Job? = null
+
+    /** Looks for songs like the one playing (unless it already has), or like [seed]. */
+    fun discover(seed: SongPick? = null) {
+        val from = seed ?: engine.state.value.current?.let { SongPick(it.uri, it.title, it.artist) } ?: return
+        val shown = _discovered.value
+        if (shown != null && shown.seed.uri == from.uri && shown.songs !is Loadable.Failed) return
+        discoverJob?.cancel()
+        _discovered.value = Discovered(from, Loadable.Loading)
+        discoverJob = viewModelScope.launch {
+            val found = runCatching { withContext(Dispatchers.IO) { OnTheGo.similar(from) } }
+            _discovered.value = Discovered(from, found.fold(
+                { l -> if (l.isEmpty()) Loadable.Failed("YouTube Music has no suggestions for this song") else Loadable.Ready(l.map(::SongPick)) },
+                { Loadable.Failed(it.message ?: "YouTube Music couldn't be reached") },
+            ))
+        }
+    }
+
+    /** Adds every suggestion to the playing set; each joins once it has been heard through. */
+    fun addDiscovered(songs: List<SongPick>) {
+        val fresh = songs.mapNotNull { it.remote }
+        val set = engine.state.value.crate
+        keepPicked(fresh)
+        tell("${songs(fresh.size)} join the set as they're ready")
+        viewModelScope.launch {
+            for (t in fresh) {
+                val info = OnTheGo.analysed(t.streamUrl) ?: continue
+                if (!engine.state.value.running || engine.state.value.crate != set) return@launch
+                engine.addTracks(listOf(info), picked = true)
+            }
+        }
+    }
+
+    /**
+     * Starts a mix around one song: it opens, and songs like it follow, from YouTube Music's suggestions
+     * or, without them, the library. Those that turn out to sound nothing like it are left out.
+     */
+    fun mixFrom(pick: SongPick, own: Boolean = false, onPlaying: () -> Unit) {
+        prepareJob?.cancel()
+        prepareJob = viewModelScope.launch {
+            try {
+                val around = OnTheGo.around(getApplication(), pick, { _library.value.mapNotNull { it.info } }, own) { _preparing.value = it }
+                    ?: return@launch tell(if (own) "None of your other songs go with “${pick.title}”" else "No songs like “${pick.title}” could be played")
+                startAround(around)
+                onPlaying()
+            } finally {
+                if (prepareJob === coroutineContext[kotlinx.coroutines.Job]) _preparing.value = null
+            }
+        }
+    }
+
+    /** Starts a set from a playlist just added, as soon as a few of its songs have been heard; the others join while it plays. */
+    fun startPlaylist(link: String, onPlaying: () -> Unit) {
+        val folder = _folders.value.firstOrNull { it.uri == link } ?: return
+        val uris = folder.tracks.toList()
+        prepareJob?.cancel()
+        prepareJob = viewModelScope.launch {
+            try {
+                _preparing.value = "Listening to “${folder.name}”…"
+                // In random order, so the set doesn't always open with the playlist's first songs.
+                val ready = OnTheGo.enough(uris.shuffled(), { _tempo.value.has(it.bpm) && !Taste.isHidden(it) }) {
+                    _preparing.value = "Listening to “${folder.name}” · $it of ${OnTheGo.ENOUGH} songs ready"
+                }
+                if (ready.isEmpty()) return@launch tell("No song of “${folder.name}” could be played with this tempo")
+                // The library takes the results over a moment after they come in.
+                _library.first { l -> l.any { it.uri in folder.tracks && it.info != null } }
+                startSet(ALL, link)
+                onPlaying()
+            } finally {
+                if (prepareJob === coroutineContext[kotlinx.coroutines.Job]) _preparing.value = null
+            }
+        }
+    }
+
+    private val _keepGoing = MutableStateFlow(prefs.getBoolean(KEY_GOING, true))
+
+    /** Sets don't end: when few songs are left, more like the one playing are found on YouTube Music. */
+    val keepGoing: StateFlow<Boolean> = _keepGoing
+
+    fun setKeepGoing(on: Boolean) {
+        _keepGoing.value = on
+        prefs.edit().putBoolean(KEY_GOING, on).apply()
+    }
+
+    init {
+        // Songs found by a set by itself show up here at once.
+        OnTheGo.sink = ::ingest
+    }
+
+    /** What a sync reads of the library, and how it takes in what other devices did. */
+    private val syncHost = object : SyncHost {
+        override fun playlists() = remoteLibrary.playlists()
+        override fun streamed() = _library.value.map { it.uri }.filter { it.startsWith("http") }
+
+        override fun takeIn(playlists: List<RemotePlaylist>, streamed: List<String>) {
+            val stay = streamed.toSet()
+            val gone = streamed().filter { it !in stay }.toSet()
+            remoteLibrary.replaceAll(playlists)
+            _folders.update { list -> list.filterNot { it.remote } + playlists.map { it.toSource() } }
+            gone.forEach(AnalysisJobs::forget)
+            _library.update { list -> list.filterNot { it.uri in gone } }
+            if (gone.isNotEmpty()) viewModelScope.launch(Dispatchers.IO) { streamStore.delete(gone) }
+            addToLibrary(streamed.map(Uri::parse))
+        }
+
+        override fun settingsChanged() {
+            _mode.value = MixMode.entries.firstOrNull { it.name == prefs.getString(KEY_MODE, null) } ?: MixMode.SMOOTH
+            _onlyBangers.value = prefs.getBoolean(KEY_BANGERS, false)
+            _mood.value = SetEnergy.MOODS.firstOrNull { it.name == prefs.getString(KEY_MOOD, null) } ?: SetEnergy.PLANNED
+            _tempo.value = TempoRange(prefs.getInt(KEY_TEMPO_MIN, TempoRange.LOWEST), prefs.getInt(KEY_TEMPO_MAX, TempoRange.HIGHEST))
+            VisualizerStyle.entries.firstOrNull { it.name == prefs.getString(KEY_VISUALIZER, null) }?.let { _visualizerStyle.value = it }
+            _tempoPush.value = prefs.getFloat(KEY_PUSH, -1f).takeIf { it >= 0 }?.toDouble()
+            engine.tempoPush = _tempoPush.value
+            _fadeMismatch.value = prefs.getBoolean(KEY_FADE, true)
+            engine.fadeMismatch = _fadeMismatch.value
+            engine.mixLength = com.autodj.dj.MixLength.saved(getApplication())
+            _followAdds.value = prefs.getBoolean(KEY_FOLLOW, true)
+            _keepGoing.value = prefs.getBoolean(KEY_GOING, true)
+            Appearance.load(getApplication())
+            AnalysisJobs.loadSettings()
+        }
+    }
+
+    init {
+        DriveSync.init(app)
+        DriveSync.host = syncHost
+        // A long set, left alone: what it plays is shared along the way.
+        viewModelScope.launch {
+            while (true) {
+                delay(SYNC_EVERY_MS)
+                DriveSync.sync(unlessWithinMs = SYNC_EVERY_MS / 2)
+            }
+        }
+    }
+
+    override fun onCleared() {
+        if (DriveSync.host === syncHost) DriveSync.host = null
+        OnTheGo.sink = null
+    }
+
+    private fun startAround(around: OnTheGo.Around) {
+        val app = getApplication<Application>()
+        app.startService(Intent(app, MixService::class.java))
+        val songs = listOf(around.seed) + around.songs
+        val languages = _library.value.associate { it.uri to it.language }
+        _setLanguage.value = Languages.ofSet(songs.map { languages[it.uri] })
+        SfxDressing.setLanguage = _setLanguage.value
+        _vibeLanguages.value = emptySet()
+        _vibeTempo.value = TempoRange.ANY
+        engine.start(songs, around.label, modeFor(_mood.value), _mood.value, keep = around::near, first = around.seed)
+        playingSet = around.source?.let { PlayingSet(ALL, it, around.label) }
+        OnTheGo.coming = around.uris.toSet()
     }
 
     fun resetImport() {
@@ -340,6 +707,11 @@ class DjViewModel(app: Application) : AndroidViewModel(app), TrackSink {
         val folder = _folders.value.firstOrNull { it.uri == source }
         val tracks = _library.value.mapNotNull { it.info }.filter { belongs(it, crate, folder) }
         if (tracks.isEmpty()) return
+        val tempo = _tempo.value
+        if (tracks.none { tempo.has(it.bpm) }) {
+            Toast.makeText(getApplication(), "No songs here at ${tempo.label}. Widen the tempo range.", Toast.LENGTH_LONG).show()
+            return
+        }
         // Media3 promotes the service to the foreground once the session reports playing.
         val app = getApplication<Application>()
         app.startService(Intent(app, MixService::class.java))
@@ -353,9 +725,15 @@ class DjViewModel(app: Application) : AndroidViewModel(app), TrackSink {
         SfxDressing.setLanguage = _setLanguage.value
         Log.i("AutoDJ", "set language: ${_setLanguage.value ?: "mixed"} (" + tracks.mapNotNull { languages[it.uri] }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.joinToString { "${it.key} ${it.value}" } + ")")
         _vibeLanguages.value = emptySet()
-        engine.start(tracks, label, _mode.value, if (_onlyBangers.value) SetEnergy.BANGERS else SetEnergy.PLANNED)
+        _vibeTempo.value = tempo
+        val mood = if (_onlyBangers.value) SetEnergy.BANGERS else _mood.value
+        engine.start(tracks, label, modeFor(mood), mood, keep = { tempo.has(it.bpm) })
         playingSet = PlayingSet(crate, folder?.uri, label)
+        OnTheGo.coming = folder?.tracks.orEmpty()
     }
+
+    /** A calm mood is always mixed smoothly, whatever the style picked. */
+    private fun modeFor(mood: SetEnergy) = if (mood.calm) MixMode.SMOOTH else _mode.value
 
     /** "Build me a set": finds, analyses and orders songs for some genres, a length and some languages. */
     val setMaker = SetMaker(app, viewModelScope) { _library.value }
@@ -380,7 +758,7 @@ class DjViewModel(app: Application) : AndroidViewModel(app), TrackSink {
             is BuildState.Building -> if (_startedEarly.value == null) viewModelScope.launch {
                 val songs = setMaker.songsSoFar(s.ask)
                 val order = withContext(Dispatchers.Default) {
-                    val b = SetBuilder(songs)
+                    val b = SetBuilder(songs, s.ask.mood)
                     // Half of them, so the songs that join later still have some choice.
                     b.build(s.ask.length.songs, count = (b.pool.size / 2).coerceIn(SetBuilder.MIN_SONGS, s.ask.length.songs))
                 }
@@ -407,19 +785,253 @@ class DjViewModel(app: Application) : AndroidViewModel(app), TrackSink {
         SfxDressing.setLanguage = _setLanguage.value
         _vibeLanguages.value = emptySet()
         playingSet = null
-        engine.start(order, label, _mode.value, inOrder = true)
+        _vibeTempo.value = ask.tempo
+        engine.start(order, label, modeFor(ask.mood), ask.mood, inOrder = true, keep = { ask.tempo.has(it.bpm) })
         return label
     }
 
     /** The songs of [order] found online join the library, under one source for this genre and language. */
-    private fun keepBuilt(ask: SetAsk, order: List<TrackInfo>) {
-        val fresh = order.mapNotNull { setMaker.remoteOf(it.uri) }
+    private fun keepBuilt(ask: SetAsk, order: List<TrackInfo>, maker: SetMaker = setMaker) {
+        val fresh = order.mapNotNull { maker.remoteOf(it.uri) }
         if (fresh.isEmpty()) return
         val what = listOfNotNull(ask.tongue, ask.style).joinToString(" ")
         val link = "firethedj:set:$what"
         val before = remoteLibrary.playlists().firstOrNull { it.link == link }?.tracks.orEmpty()
         ingest(RemotePlaylist(link, "youtube", "built-set", "$what set", (before + fresh).distinctBy { it.streamUrl }))
         mirror(AnalysisJobs.results.value)
+    }
+
+    /** Finds the songs for [changeSongs]; apart from [setMaker], whose page can be building a set meanwhile. */
+    private val songChanger = SetMaker(app, viewModelScope) { _library.value }
+    private var changeJob: kotlinx.coroutines.Job? = null
+
+    /** What other songs are being looked for ("Finding Bollywood songs · 3 ready"), or null. */
+    private val _changing = MutableStateFlow<String?>(null)
+    val changing: StateFlow<String?> = _changing
+
+    /** The genres and languages the songs to come were last changed to. */
+    private val _changedTo = MutableStateFlow<Pair<Set<String>, Set<String>>>(emptySet<String>() to emptySet())
+    val changedTo: StateFlow<Pair<Set<String>, Set<String>>> = _changedTo
+
+    private fun askFor(genres: Set<String>, languages: Set<String>) = SetAsk(
+        SetMaker.GENRES.filter { it in genres }.ifEmpty { SetMaker.ANY_GENRE }, SetLength.ONE_HOUR, SetMaker.CHANGE_LANGUAGES.keys.filter { it in languages },
+        bangers = engine.state.value.energy == SetEnergy.BANGERS, mood = engine.state.value.energy, tempo = _vibeTempo.value,
+        size = SongsToCheck.now(getApplication()),
+    )
+
+    /** About how many megabytes finding those songs takes. */
+    fun changeMegabytes(genres: Set<String>, languages: Set<String>) = songChanger.megabytes(askFor(genres, languages))
+
+    /**
+     * Changes the songs to come to these [genres] and [languages] (none = any), from the library at once and from
+     * YouTube Music as they are heard. The old ones stay until there are a few new ones.
+     */
+    fun changeSongs(genres: Set<String>, languages: Set<String>) {
+        val start = engine.state.value
+        if (!start.running) return
+        val ask = askFor(genres, languages)
+        val what = listOfNotNull(
+            ask.languages.joinToString(", ") { SetMaker.CHANGE_LANGUAGES.getValue(it).substringBefore(" · ") }.ifEmpty { null },
+            ask.genres.joinToString(", ").takeIf { genres.isNotEmpty() },
+        ).joinToString(" ")
+        // The one genre, or the most danceable, at the end of the label is what the mixes are styled by.
+        val label = listOfNotNull(what.takeIf { ask.languages.isNotEmpty() || ask.genres.size > 1 }, ask.genres.first()).joinToString(" · ")
+        val languageOf = { t: TrackInfo -> _library.value.firstOrNull { it.uri == t.uri }?.language ?: Languages.named(t.title) }
+        var taken: Set<String> = emptySet()
+        val keep = { t: TrackInfo ->
+            t.uri in taken || (genres.isEmpty() || t.genreFamily in genres) && ask.tempo.has(t.bpm) && (ask.languages.isEmpty() || languageOf(t).let { it == null || it in ask.languages })
+        }
+        var crate = start.crate
+        var changed = false
+        /** How many of the songs found have come in. */
+        var used = 0
+        val same = { engine.state.value.let { it.running && it.crate == crate } }
+
+        // One batch at a time: the first can still be on its way when the last is ready.
+        val turns = kotlinx.coroutines.sync.Mutex()
+
+        // The library's own songs as the app files them, liked ones first.
+        val own = _library.value.filter { item ->
+            val t = item.info
+            t != null && !Taste.isHidden(t) && ask.tempo.has(t.bpm) && (genres.isEmpty() || t.genreFamily in genres) &&
+                (ask.languages.isEmpty() || (item.language ?: Languages.named(t.title)) in ask.languages)
+        }.mapNotNull { it.info }.shuffled().sortedByDescending { Taste.isLiked(it) }
+
+        /**
+         * Puts the fits so far in the set: [mine] of the library's own and then [songs], [most] at most. They take the place
+         * of the old songs the first time, if there are [least] of them, and join the others then. Returns how many came in.
+         */
+        suspend fun take(mine: Int, songs: List<SetBuilder.Song>, least: Int, most: () -> Int): Int = turns.withLock {
+            val state = engine.state.value
+            val current = state.set.getOrNull(state.index) ?: return@withLock 0
+            // What has played, and once changed what is to come, doesn't come in twice.
+            val had = if (changed) state.set else state.set.take(state.index + 1)
+            val keys = had.mapTo(HashSet()) { SetBuilder.songKey(it.title, it.artist) }
+            val order = withContext(Dispatchers.Default) {
+                val fresh = songs.filter { SetBuilder.songKey(it.track.title, it.track.artist) !in keys && !engine.isRemoved(it.track.uri) }
+                val room = most()
+                val part = minOf(room, ask.songs - used)
+                val found = if (fresh.isEmpty() || part <= 0) emptyList() else SetBuilder(fresh, ask.mood).build(part)
+                val names = found.mapTo(HashSet()) { SetBuilder.songKey(it.title, it.artist) } + keys
+                val ours = own.filter { SetBuilder.songKey(it.title, it.artist) !in names && !engine.isRemoved(it.uri) }
+                    .distinctBy { SetBuilder.songKey(it.title, it.artist) }.take(minOf(mine, room - found.size))
+                val best = found + ours
+                SetPlanner.upcoming(if (changed) had.last() else current, best, energy = ask.mood, liking = LearnedTaste::of)
+            }
+            if (order.isEmpty() || !same()) return@withLock 0
+            if (!changed && order.size < least) return@withLock 0
+            keepBuilt(ask, order, songChanger)
+            taken = taken + order.map { it.uri }
+            used += order.count { t -> songs.any { it.track.uri == t.uri } }
+            // Too few to make a set of: they play next, and the old ones after them.
+            val few = !changed && order.size < FIRST_CHANGED
+            if (changed || few) {
+                val toCome = engine.state.value.toCome().filter { t -> order.none { it.uri == t.uri } }
+                engine.arrange(if (few) order + toCome else toCome + order)
+                return@withLock order.size
+            }
+            changed = true
+            playingSet = null
+            OnTheGo.coming = emptySet()
+            OnTheGo.ownSet = null
+            _vibeLanguages.value = emptySet()
+            _setLanguage.value = ask.languages.singleOrNull()
+            SfxDressing.setLanguage = _setLanguage.value
+            crate = label
+            seeds = emptyList()
+            engine.changeSongs(order, label, keep)
+            order.size
+        }
+        changeJob?.cancel()
+        _changedTo.value = genres to languages
+        _changing.value = "Finding $what songs…"
+        OnTheGo.changing = true
+        songChanger.build(ask) { songs ->
+            if (same()) {
+                val before = changed
+                val some = take(ask.length.songs, songs, 1) { (if (changed) ask.length.songs - engine.state.value.toCome().size else ask.length.songs).coerceAtLeast(0) }
+                Log.i("AutoDJ", "changed the songs to $what: ${songs.size} fit, ${engine.state.value.toCome().size} to come")
+                if (!changed && some > 0) tell("Only $some $what ${if (some == 1) "song" else "songs"} found: ${if (some == 1) "it plays" else "they play"} next, then the set goes on")
+                else if (!before && some == 0) tell(
+                    if (!YouTubeStreams.supported()) "No $what songs in your music. Finding more needs Android 13 or newer."
+                    else "No $what songs could be found, so the set stays as it is. Check your connection, or try another choice.",
+                )
+            }
+            // Taken care of: there is no finished set to show.
+            true
+        }
+        changeJob = viewModelScope.launch {
+            val me = coroutineContext[kotlinx.coroutines.Job]
+            try {
+                // Leaves room for new ones, when they can be found.
+                take(if (YouTubeStreams.supported()) ask.length.songs / 2 else ask.length.songs, emptyList(), FIRST_CHANGED) { ask.length.songs }
+                var began = false
+                songChanger.state.first { s ->
+                    if (s is BuildState.Building) {
+                        began = true
+                        _changing.value = if (changed) "Finding more $what songs…" else "Finding $what songs · ${s.good.size} ready"
+                        if (!changed && s.good.isNotEmpty()) take(ask.length.songs / 2, songChanger.songsSoFar(ask), FIRST_CHANGED) { ask.length.songs }
+                    }
+                    if (!same()) songChanger.cancel()
+                    began && s !is BuildState.Building
+                }
+            } finally {
+                if (changeJob === me) {
+                    _changing.value = null
+                    OnTheGo.changing = false
+                }
+            }
+        }
+    }
+
+    /** Puts back what [resetToPlaying] changed. */
+    private var undoReset: (() -> Unit)? = null
+
+    /**
+     * Starts the songs to come over from the song playing: those like it, the library's at once and YouTube Music's
+     * as they are heard. Genres, languages and an order picked before no longer count; songs taken out stay out.
+     */
+    fun resetToPlaying() {
+        val start = engine.state.value
+        val seed = start.set.getOrNull(start.index) ?: return
+        if (!start.running) return
+        val title = displayTitle(seed.title, seed.artist)
+        val label = "$title mix · ${seed.genreFamily}"
+        val ownOnly = start.crate != null && start.crate == OnTheGo.ownSet
+        val tempo = _vibeTempo.value
+        val keep = { t: TrackInfo -> tempo.has(t.bpm) }
+        val old = start.toCome()
+        val (oldSet, oldComing, oldOwn) = Triple(playingSet, OnTheGo.coming, OnTheGo.ownSet)
+        val oldPick = _changedTo.value
+        val oldKeep = engine.joining()
+        songChanger.cancel()
+        changeJob?.cancel()
+        _changedTo.value = emptySet<String>() to emptySet()
+        _changing.value = "Finding songs like $title…"
+        OnTheGo.changing = true
+        undoReset = {
+            changeJob?.cancel()
+            _changing.value = null
+            OnTheGo.changing = false
+            val now = engine.state.value
+            if (now.running && start.crate != null) {
+                val heard = now.set.take(now.index + 1).mapTo(HashSet()) { it.uri }
+                playingSet = oldSet
+                OnTheGo.coming = oldComing
+                OnTheGo.ownSet = oldOwn
+                _changedTo.value = oldPick
+                engine.changeSongs(old.filter { it.uri !in heard }, start.crate, oldKeep)
+            }
+        }
+        val same = { engine.state.value.let { it.running && it.crate == label } }
+        changeJob = viewModelScope.launch {
+            val me = coroutineContext[kotlinx.coroutines.Job]
+            try {
+                val heard = start.set.take(start.index + 1)
+                val names = heard.mapTo(HashSet()) { Taste.matchOf(it.title, it.artist) }
+                val mine = (old + _library.value.mapNotNull { it.info }.filter { !Taste.isHidden(it) && keep(it) }).distinctBy { it.uri }
+                    .filter { t -> heard.none { it.uri == t.uri } && !engine.isRemoved(t.uri) && Taste.matchOf(t.title, t.artist).let { it.isEmpty() || it !in names } }
+                val order = withContext(Dispatchers.Default) {
+                    SetOrder.around(seed, mine, RESET_SONGS, FIRST_CHANGED) { from, songs -> SetPlanner.upcoming(from, songs, energy = start.energy, liking = LearnedTaste::of) }
+                }
+                if (engine.state.value.let { !it.running || it.crate != start.crate }) return@launch
+                playingSet = null
+                OnTheGo.coming = emptySet()
+                if (ownOnly) OnTheGo.ownSet = label
+                _vibeLanguages.value = emptySet()
+                seeds = emptyList()
+                engine.changeSongs(order, label, keep)
+                Log.i("AutoDJ", "reset to \"$title\": ${order.size} to come")
+                if (!YouTubeStreams.supported() || ownOnly) return@launch
+                val had = (heard + order.filter { Alike.belongs(seed, it) }).mapTo(HashSet()) { Taste.matchOf(it.title, it.artist) }
+                val found = runCatching { withContext(Dispatchers.IO) { OnTheGo.similar(SongPick(seed)) } }
+                    .onFailure { Log.w("AutoDJ", "songs like the one playing: ${it.message}") }.getOrDefault(emptyList())
+                    .filter { t -> (heard + order).none { it.uri == t.streamUrl } && !engine.isRemoved(t.streamUrl) && Taste.matchOf(t.title, t.artist).let { it.isEmpty() || it !in had } }
+                    .take(SongsToCheck.now(getApplication()).similar)
+                if (found.isEmpty() || !same()) return@launch
+                OnTheGo.keep(getApplication(), "firethedj:found", "Found while mixing", found)
+                for (t in found) {
+                    val info = OnTheGo.analysed(t.streamUrl) ?: continue
+                    if (!same()) return@launch
+                    val now = engine.state.value
+                    if (engine.isRemoved(info.uri) || now.set.any { it.uri == info.uri } || !keep(info) || !Alike.belongs(seed, info)) continue
+                    val placed = SetOrder.placed(now.toCome(), info, listOf(seed))
+                    val like = placed.filter { Alike.belongs(seed, it) }
+                    // Enough of them now: the old songs that only filled the set up go.
+                    if (like.size >= FIRST_CHANGED && like.size < placed.size) engine.changeSongs(like, label, keep) else engine.arrange(placed)
+                }
+            } finally {
+                if (changeJob === me) {
+                    _changing.value = null
+                    OnTheGo.changing = false
+                }
+            }
+        }
+    }
+
+    fun undoReset() {
+        undoReset?.invoke()
+        undoReset = null
     }
 
     /** All the songs are heard: a set started early gets the rest of its running order. False when none is playing. */
@@ -434,7 +1046,7 @@ class DjViewModel(app: Application) : AndroidViewModel(app), TrackSink {
                 // What has played stays in as it is, and no other version of it comes later.
                 val keys = heard.map { SetBuilder.songKey(it.title, it.artist) }.toSet()
                 val rest = songs.filter { SetBuilder.songKey(it.track.title, it.track.artist) !in keys }
-                SetBuilder(heard.map { h -> songs.firstOrNull { it.track.uri == h.uri } ?: SetBuilder.Song(h) } + rest).build(ask.length.songs, prefix = heard)
+                SetBuilder(heard.map { h -> songs.firstOrNull { it.track.uri == h.uri } ?: SetBuilder.Song(h) } + rest, ask.mood).build(ask.length.songs, prefix = heard)
             }
             // A new song started meanwhile: choose again from there.
             if (engine.settled() != heard) continue
@@ -595,6 +1207,23 @@ class DjViewModel(app: Application) : AndroidViewModel(app), TrackSink {
         const val KEY_MODE = "mode"
         const val KEY_BANGERS = "only_bangers"
         const val KEY_PICKS = "picks"
+        const val KEY_MOOD = "mood"
+        const val KEY_PUSH = "tempo_push"
+        const val KEY_FADE = "fade_mismatch"
+        const val KEY_FOLLOW = "follow_adds"
+
+        /** Songs like an added one that join with it: at most this many of the library's, and as many found online. */
+        const val LIKE_ADDED = 6
+
+        /** The songs to come are changed once this many new ones are ready. */
+        const val FIRST_CHANGED = 4
+
+        /** A reset takes this many songs of the library. */
+        const val RESET_SONGS = 20
+        const val SYNC_EVERY_MS = 15 * 60_000L
+        const val KEY_GOING = SetKeeper.KEY_GOING
+        const val KEY_TEMPO_MIN = "tempo_min"
+        const val KEY_TEMPO_MAX = "tempo_max"
         const val KEY_VISUALIZER = "visualizer"
         const val KEY_FOLDERS = "folders"
     }

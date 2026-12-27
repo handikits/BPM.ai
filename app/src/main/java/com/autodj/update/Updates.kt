@@ -22,7 +22,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** A FireTheDJ release on GitHub that this app can update to. */
+/** A BPM.ai release on GitHub that this app can update to. */
 data class Release(val version: String, val notes: List<String>, val apkUrl: String, val sizeBytes: Long)
 
 sealed interface UpdateState {
@@ -30,7 +30,7 @@ sealed interface UpdateState {
     data object Checking : UpdateState
     data object UpToDate : UpdateState
     data class Available(val release: Release) : UpdateState
-    /** Android must first let FireTheDJ install apps ("Install unknown apps"). */
+    /** Android must first let BPM.ai install apps ("Install unknown apps"). */
     data class NeedsPermission(val release: Release) : UpdateState
     data class Downloading(val release: Release, val read: Long) : UpdateState
     /** Handed to Android's installer, which asks the user to confirm. */
@@ -44,7 +44,7 @@ sealed interface UpdateState {
  * confirm. Only copies signed with the release key can update this way, as Android requires.
  */
 object Updates {
-    private const val REPO = "suryablaze02-byte/FireTheDJ"
+    private const val REPO = "handikits/BPM.ai"
     const val RELEASES_PAGE = "https://github.com/$REPO/releases/latest"
     private const val PREFS = "updates"
     private const val DAY_MS = 24 * 60 * 60 * 1000L
@@ -63,8 +63,8 @@ object Updates {
 
     val current: String get() = BuildConfig.VERSION_NAME
 
-    /** The APK in each release for this app: FireTheDJ-v1.2.0.apk or FireTheDJ-TV-v1.2.0.apk. */
-    internal val apkPrefix get() = if (BuildConfig.FLAVOR_device == "tv") "FireTheDJ-TV-v" else "FireTheDJ-v"
+    /** The APK in each release for this app: BPM.ai-v1.2.0.apk or BPM.ai-TV-v1.2.0.apk. */
+    internal val apkPrefix get() = if (BuildConfig.FLAVOR_device == "tv") "BPM.ai-TV-v" else "BPM.ai-v"
 
     fun autoCheckEnabled(context: Context) = prefs(context).getBoolean("auto", true)
     fun setAutoCheck(context: Context, on: Boolean) = prefs(context).edit().putBoolean("auto", on).apply()
@@ -162,7 +162,7 @@ object Updates {
                             instanceFollowRedirects = true
                         }
                         conn.inputStream.use { input ->
-                            session.openWrite("FireTheDJ.apk", 0, release.sizeBytes.takeIf { it > 0 } ?: -1).use { out ->
+                            session.openWrite("BPM.ai.apk", 0, release.sizeBytes.takeIf { it > 0 } ?: -1).use { out ->
                                 val buf = ByteArray(64 * 1024)
                                 var read = 0L
                                 var lastShown = 0L
@@ -204,7 +204,7 @@ object Updates {
         (_state.value as? UpdateState.Downloading)?.let { _state.value = UpdateState.Available(it.release) }
     }
 
-    /** Android's "Install unknown apps" switch for FireTheDJ. */
+    /** Android's "Install unknown apps" switch for BPM.ai. */
     fun openInstallPermission(context: Context) {
         val intents = listOf(
             Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")),
@@ -223,7 +223,7 @@ object Updates {
             PackageInstaller.STATUS_FAILURE_ABORTED -> release?.let { UpdateState.Available(it) } ?: UpdateState.Idle
             PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
                 UpdateState.Failed(
-                    "This copy of FireTheDJ wasn't installed from GitHub, so Android won't let it update itself. " +
+                    "This copy of BPM.ai wasn't installed from GitHub, so Android won't let it update itself. " +
                         "Uninstall it, then install the latest version from GitHub.",
                     release,
                 )

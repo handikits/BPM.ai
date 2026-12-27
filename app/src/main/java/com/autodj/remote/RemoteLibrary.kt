@@ -61,6 +61,13 @@ class RemoteLibrary(dir: File) {
         write()
     }
 
+    /** Has exactly these from now on. */
+    @Synchronized
+    fun replaceAll(all: List<RemotePlaylist>) {
+        playlists = all
+        write()
+    }
+
     @Synchronized
     fun remove(link: String) {
         playlists = playlists.filterNot { it.link == link }

@@ -1,6 +1,7 @@
 package com.autodj.dj
 
 import android.content.Context
+import com.autodj.sync.SyncMerge
 import org.json.JSONObject
 import java.io.File
 
@@ -16,23 +17,30 @@ data class Play(
     val language: String?,
     val crate: String,
     val heardSec: Int,
+    /** The song's own length; 0 for plays saved before it was. */
+    val lengthSec: Int = 0,
+    /** The listener skipped it. */
+    val skipped: Boolean = false,
+    /** The listener asked for this very song. */
+    val picked: Boolean = false,
 )
 
-/** What was played on this device, kept in a file of its own so clearing the library leaves it alone. */
+/** What was played on this device (and, once synced, on the listener's others), kept in a file of its own so clearing the library leaves it alone. */
 class PlayHistory(context: Context) {
     private val file = File(context.filesDir, "play_history.jsonl")
+    private val prefs = context.getSharedPreferences(PREFS, 0)
 
-    @Synchronized
-    fun add(p: Play) {
+    fun add(p: Play) = synchronized(LOCK) {
         val line = JSONObject()
             .put("at", p.at).put("set", p.setId).put("uri", p.uri).put("title", p.title).put("artist", p.artist)
             .put("genre", p.genre).put("lang", p.language ?: "").put("crate", p.crate).put("sec", p.heardSec)
+            .put("len", p.lengthSec).put("skip", p.skipped).put("pick", p.picked)
         runCatching { file.appendText(line.toString() + "\n") }
+        Unit
     }
 
     /** Blocking; run off the main thread. A line cut short by a crash is skipped. */
-    @Synchronized
-    fun all(): List<Play> {
+    fun all(): List<Play> = synchronized(LOCK) {
         if (!file.exists()) return emptyList()
         return runCatching { file.readLines() }.getOrDefault(emptyList()).mapNotNull { line ->
             runCatching {
@@ -40,14 +48,41 @@ class PlayHistory(context: Context) {
                 Play(
                     o.getLong("at"), o.getLong("set"), o.getString("uri"), o.getString("title"), o.getString("artist"),
                     o.getString("genre"), o.getString("lang").ifBlank { null }, o.getString("crate"), o.getInt("sec"),
+                    o.optInt("len"), o.optBoolean("skip"), o.optBoolean("pick"),
                 )
             }.getOrNull()
         }
     }
 
-    @Synchronized
-    fun clear() {
+    fun clear() = synchronized(LOCK) {
+        prefs.edit().putLong(CLEARED_AT, System.currentTimeMillis()).apply()
         file.delete()
+        Unit
+    }
+
+    /** The saved plays as they are written, each by when and what it was. Blocking. */
+    fun lines(): Map<String, String> = synchronized(LOCK) {
+        if (!file.exists()) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        file.readLines().forEach { line ->
+            runCatching { JSONObject(line) }.getOrNull()?.let { o -> if (o.has("at") && o.has("uri")) out[SyncMerge.playKey(o.getLong("at"), o.getString("uri"))] = line }
+        }
+        return out
+    }
+
+    /** Adds plays from other devices, and drops those from before the history was [clearedAt]. Blocking. */
+    fun takeIn(lines: List<String>, clearedAt: Long) = synchronized(LOCK) {
+        val had = if (file.exists()) file.readLines() else emptyList()
+        val kept = if (clearedAt == 0L) had else had.filter { l -> (runCatching { JSONObject(l).getLong("at") }.getOrNull() ?: 0L) > clearedAt }
+        if (kept.size < had.size) file.writeText(kept.joinToString("") { it + "\n" })
+        if (lines.isNotEmpty()) file.appendText(lines.joinToString("") { it.replace("\n", " ") + "\n" })
+    }
+
+    companion object {
+        /** One lock for the file: the engine, the screens and the sync each have their own of these. */
+        private val LOCK = Any()
+        const val PREFS = "play_history"
+        const val CLEARED_AT = "cleared_at"
     }
 }
 

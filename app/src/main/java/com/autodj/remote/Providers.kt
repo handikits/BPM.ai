@@ -23,7 +23,7 @@ object StreamProviders {
 }
 
 /** [HttpGet] over HttpURLConnection, following redirects. */
-class UrlHttpGet(private val userAgent: String = "FireTheDJ/1.0") : HttpGet {
+class UrlHttpGet(private val userAgent: String = "BPM.ai/1.0") : HttpGet {
     override fun get(url: String): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 8000

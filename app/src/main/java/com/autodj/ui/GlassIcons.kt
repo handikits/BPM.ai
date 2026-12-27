@@ -164,3 +164,22 @@ fun SwapGlyph(color: Color, size: Dp = 20.dp) {
         drawPath(p, color, style = Stroke(2f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
+
+/** The sleep timer: a crescent moon. */
+@Composable
+fun MoonGlyph(color: Color, size: Dp = 22.dp) {
+    Canvas(Modifier.size(size)) {
+        val u = this.size.width / 24f
+        val p = Path().apply {
+            moveTo(20.5f * u, 14.2f * u)
+            cubicTo(19.3f * u, 14.8f * u, 18f * u, 15.1f * u, 16.6f * u, 15.1f * u)
+            cubicTo(12.2f * u, 15.1f * u, 8.7f * u, 11.6f * u, 8.7f * u, 7.2f * u)
+            cubicTo(8.7f * u, 5.9f * u, 9f * u, 4.6f * u, 9.6f * u, 3.5f * u)
+            cubicTo(6f * u, 4.7f * u, 3.4f * u, 8f * u, 3.4f * u, 12f * u)
+            cubicTo(3.4f * u, 16.8f * u, 7.2f * u, 20.6f * u, 12f * u, 20.6f * u)
+            cubicTo(16f * u, 20.6f * u, 19.4f * u, 17.9f * u, 20.5f * u, 14.2f * u)
+            close()
+        }
+        drawPath(p, color, style = Stroke(1.9f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}

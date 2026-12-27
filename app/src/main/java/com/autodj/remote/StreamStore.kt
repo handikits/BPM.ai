@@ -101,7 +101,7 @@ class StreamStore(
 }
 
 /** Downloads over HttpURLConnection, following redirects (stream APIs redirect to their CDN). */
-class HttpDownloader(private val userAgent: String = "FireTheDJ/1.0") : StreamStore.Downloader {
+class HttpDownloader(private val userAgent: String = "BPM.ai/1.0") : StreamStore.Downloader {
     override fun fetch(url: String, into: File) {
         var target = URL(url)
         repeat(MAX_REDIRECTS) {

@@ -59,6 +59,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.autodj.dj.SongPick
+import com.autodj.dj.Taste
 import com.autodj.remote.AppleMusicCard
 import com.autodj.remote.AppleMusicCatalogue
 import com.autodj.remote.PlaylistCovers
@@ -96,9 +98,23 @@ fun StreamScreen(
     onImport: (String, String?) -> Unit,
     onImportClosed: () -> Unit,
     onBack: () -> Unit,
+    /** What can be done with a song the search finds; null leaves songs out. */
+    songs: SongActions? = null,
 ) {
-    StreamHome(folders, importState, onImport, onImportClosed, onBack)
+    StreamHome(folders, importState, onImport, onImportClosed, onBack, songs)
 }
+
+/** [playing]: a set is on, so a song can join it. [preparing]: what is being got ready. */
+class SongActions(
+    val playing: Boolean,
+    val preparing: String?,
+    val mixFrom: (SongPick) -> Unit,
+    val playNext: (SongPick) -> Unit,
+    val addToSet: (SongPick) -> Unit,
+    val save: (SongPick) -> Unit,
+    /** A mix from a song of the library with the library's other songs. */
+    val mixOwn: (SongPick) -> Unit = {},
+)
 
 /** The search box, then either the two services or what the search found in each. */
 @Composable
@@ -108,12 +124,16 @@ private fun StreamHome(
     onImport: (String, String?) -> Unit,
     onImportClosed: () -> Unit,
     onBack: () -> Unit,
+    songActions: SongActions?,
     vm: StreamSearchViewModel = viewModel(),
 ) {
     BackHandler(onBack = onBack)
     val query by vm.query.collectAsStateWithLifecycle()
     val youTube by vm.youTube.collectAsStateWithLifecycle()
     val albums by vm.albums.collectAsStateWithLifecycle()
+    val songs by vm.songs.collectAsStateWithLifecycle()
+    var allSongs by rememberSaveable(query) { mutableStateOf(false) }
+    var picked by remember { mutableStateOf<SongPick?>(null) }
     var pasting by remember { mutableStateOf(false) }
     var tapped by remember { mutableStateOf<String?>(null) }
     val added = remember(folders) { folders.filter { it.remote }.map { it.uri }.toSet() }
@@ -129,7 +149,7 @@ private fun StreamHome(
             value = query,
             onValueChange = vm::search,
             singleLine = true,
-            placeholder = { Text("Search albums and playlists", color = Glass.Muted) },
+            placeholder = { Text("Search songs, albums and playlists", color = Glass.Muted) },
             leadingIcon = { Icon(Icons.Filled.Search, null, tint = Glass.Muted) },
             trailingIcon = if (query.isNotEmpty()) ({ TextButton(onClick = { vm.search("") }) { Text("Clear", color = Glass.Muted) } }) else null,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -166,6 +186,7 @@ private fun StreamHome(
         }
         if (query.isNotBlank()) {
             StatusLine(importState, tapped)
+            songActions?.preparing?.let { Box(Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) { Busy(it) } }
             val spotify = remember(query) { SpotifyCatalogue.search(query).map { it.pick() } }
             val appleMusic = remember(query) { AppleMusicCatalogue.search(query).map { it.pick() } }
             val pick = { card: PickCard ->
@@ -179,6 +200,24 @@ private fun StreamHome(
                 contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp + LocalTabBarInset.current),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                if (songActions != null) item {
+                    ResultRow("Songs", SourceKind.YOUTUBE) {
+                        when (val r = songs) {
+                            Loadable.Loading -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = YT_RED, modifier = Modifier.size(28.dp))
+                            }
+                            is Loadable.Failed -> Note("Couldn't search songs: ${r.reason}")
+                            is Loadable.Ready -> if (r.value.isEmpty()) {
+                                Note("No songs match.")
+                            } else Column(Modifier.padding(horizontal = 18.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                (if (allSongs) r.value else r.value.take(SONGS_AT_FIRST)).forEach { p ->
+                                    PickRow(p, { focus.clearFocus(); picked = p }, "Choose what to do with it")
+                                }
+                                if (!allSongs && r.value.size > SONGS_AT_FIRST) Action("Show all ${r.value.size} songs", Modifier.fillMaxWidth()) { allSongs = true }
+                            }
+                        }
+                    }
+                }
                 item {
                     ResultRow("Albums & singles", SourceKind.YOUTUBE) {
                         when (val r = albums) {
@@ -248,6 +287,10 @@ private fun StreamHome(
             }
         }
     }
+    val chosen = picked
+    if (chosen != null && songActions != null) SongSheet(
+        chosen, songActions.playing, { songActions.mixFrom(chosen) }, { songActions.playNext(chosen) }, { songActions.addToSet(chosen) }, { songActions.save(chosen) },
+    ) { picked = null }
     if (pasting) {
         ImportDialog(youTube = false, importState, { link -> onImport(link, null) }) {
             pasting = false
@@ -255,6 +298,8 @@ private fun StreamHome(
         }
     }
 }
+
+private const val SONGS_AT_FIRST = 5
 
 /** A service's own playlists by section (Spotify, Apple Music); tapping one finds its songs on YouTube and adds it. */
 @Composable
@@ -460,6 +505,28 @@ class StreamSearchViewModel : ViewModel() {
     private val _albums = MutableStateFlow<Loadable<List<YtPlaylistCard>>>(Loadable.Ready(emptyList()))
     val albums: StateFlow<Loadable<List<YtPlaylistCard>>> = _albums
 
+    private val _songs = MutableStateFlow<Loadable<List<SongPick>>>(Loadable.Ready(emptyList()))
+    val songs: StateFlow<Loadable<List<SongPick>>> = _songs
+    private val songCache = HashMap<String, List<SongPick>>()
+    private var songJob: Job? = null
+
+    /** Asked for apart from the albums and playlists, so one failing leaves the other. */
+    private fun searchSongs(q: String) {
+        songJob?.cancel()
+        if (q.length < 2) return run { _songs.value = Loadable.Ready(emptyList()) }
+        songCache[q]?.let { return run { _songs.value = Loadable.Ready(it) } }
+        _songs.value = Loadable.Loading
+        songJob = viewModelScope.launch {
+            delay(450)
+            val result = runCatching {
+                withContext(Dispatchers.IO) { YtMusicSearch.songs(q, 20) }.filter { !Taste.isHidden(it.streamUrl, it.title, it.artist) }.map(::SongPick)
+            }
+            result.getOrNull()?.let { songCache[q] = it }
+            ensureActive()
+            _songs.value = result.fold({ Loadable.Ready(it) }, { Loadable.Failed(it.message ?: it.javaClass.simpleName) })
+        }
+    }
+
     private val cache = HashMap<String, Pair<List<YtPlaylistCard>, List<YtPlaylistCard>>>()
     private var job: Job? = null
 
@@ -467,6 +534,7 @@ class StreamSearchViewModel : ViewModel() {
         _query.value = text
         job?.cancel()
         val q = text.trim().lowercase()
+        searchSongs(q)
         if (q.length < 2) {
             _youTube.value = Loadable.Ready(emptyList())
             _albums.value = Loadable.Ready(emptyList())

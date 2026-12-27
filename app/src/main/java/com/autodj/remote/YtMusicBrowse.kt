@@ -69,13 +69,21 @@ class YtMusicBrowse(
         return YtPlaylist(name, tracks.distinctBy { it.videoId }.take(maxTracks))
     }
 
+    /**
+     * What YouTube Music would play after a song: its "song radio", similar songs by it and other
+     * artists, the song itself first. Blocking; run off the main thread.
+     */
+    fun radio(videoId: String): List<YtTrack> = parseRadio(
+        JSONObject(request(JSONObject().put("videoId", videoId).put("playlistId", "RDAMVM$videoId").put("isAudioOnly", true), what = "next")),
+    )
+
     private fun browse(browseId: String, params: String?): String {
         val body = JSONObject().put("browseId", browseId)
         params?.let { body.put("params", it) }
         return request(body)
     }
 
-    private fun request(body: JSONObject, visitorData: String? = null): String {
+    private fun request(body: JSONObject, visitorData: String? = null, what: String = "browse"): String {
         val client = JSONObject()
             .put("clientName", "WEB_REMIX")
             .put("clientVersion", CLIENT_VERSION)
@@ -83,7 +91,7 @@ class YtMusicBrowse(
             .apply { locale.country.takeIf { it.length == 2 }?.let { put("gl", it) } }
             .apply { visitorData?.let { put("visitorData", it) } }
         body.put("context", JSONObject().put("client", client))
-        return post("$API/browse?prettyPrint=false", body.toString())
+        return post("$API/$what?prettyPrint=false", body.toString())
     }
 
     companion object {
@@ -145,6 +153,23 @@ class YtMusicBrowse(
             val out = mutableListOf<YtTrack>()
             walk(root) { node -> node.optJSONObject("musicResponsiveListItemRenderer")?.let(::track)?.let(out::add) }
             return out
+        }
+
+        /** The songs of a watch page's queue, in order. */
+        fun parseRadio(root: JSONObject): List<YtTrack> {
+            val out = mutableListOf<YtTrack>()
+            walk(root) { node ->
+                val row = node.optJSONObject("playlistPanelVideoRenderer") ?: return@walk
+                val id = row.optString("videoId").takeIf { it.length == 11 } ?: return@walk
+                val title = runs(row.optJSONObject("title")).ifBlank { return@walk }
+                // "Artist • Album • 2019": the artist is what comes before the first dot.
+                val artist = runs(row.optJSONObject("longBylineText") ?: row.optJSONObject("shortBylineText")).substringBefore(" • ").trim()
+                out += YtTrack(
+                    id, title, artist, seconds(runs(row.optJSONObject("lengthText"))),
+                    objects(row.optJSONObject("thumbnail")?.optJSONArray("thumbnails")).maxByOrNull { it.optInt("width") }?.optString("url")?.takeIf { it.startsWith("https://") },
+                )
+            }
+            return out.distinctBy { it.videoId }
         }
 
         /** The token for the next page of tracks, if there is one. */

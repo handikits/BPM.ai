@@ -45,7 +45,7 @@ import com.autodj.ui.faces
  * While the phone is connected to a TV as a wireless display (Miracast, Smart View, Moto Smart
  * Connect, or anything else Android treats as a presentation screen), the TV shows the picked
  * visualizer full screen, in the TV's own landscape, instead of a mirror of the phone. The
- * system carries the audio there with the picture. The phone keeps FireTheDJ's controls.
+ * system carries the audio there with the picture. The phone keeps BPM.ai's controls.
  */
 @UnstableApi
 @Composable
@@ -118,12 +118,12 @@ private fun TvVisualizer(engine: MixEngine, styleFlow: StateFlow<VisualizerStyle
             // The lyric looks name the song themselves.
             if (!style.lyrics) Column(Modifier.align(Alignment.BottomStart).padding(40.dp)) {
                 Text(deck.title, color = Dj.Text, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                val sub = listOfNotNull(deck.artist.takeIf { it.isNotBlank() }, "%.0f BPM".format(deck.bpm), "FireTheDJ")
+                val sub = listOfNotNull(deck.artist.takeIf { it.isNotBlank() }, "%.0f BPM".format(deck.bpm), "BPM.ai")
                 Text(sub.joinToString(" · "), color = Dj.Muted, fontSize = 18.sp, maxLines = 1)
             }
         } else {
             Text(
-                "FireTheDJ · start a mix on the phone", color = Dj.Muted, fontSize = 22.sp,
+                "BPM.ai · start a mix on the phone", color = Dj.Muted, fontSize = 22.sp,
                 modifier = Modifier.align(Alignment.Center),
             )
         }

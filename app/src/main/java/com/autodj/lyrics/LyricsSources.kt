@@ -28,7 +28,7 @@ object LyricsSources {
     /** Versions whose length differs more than this are a different edit, timed differently. */
     const val MAX_LENGTH_GAP_SEC = 25.0
 
-    private val USER_AGENT = "FireTheDJ (https://github.com/suryablaze02-byte/FireTheDJ)"
+    private val USER_AGENT = "BPM.ai"
 
     /** Tried first to last. LRCLIB is an open, community-built catalogue made for apps like this. */
     val chain: List<LyricsSource> = listOf(Lrclib(::httpGet))

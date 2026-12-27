@@ -35,7 +35,18 @@ class Performance(
     val targetSpeed: Double,
     /** When the song steps up a key for its last chorus (track seconds), or null. */
     val keyLiftSec: Double? = null,
+    /** Where the tempo push goes, so the listener can change how far while the song plays. */
+    val push: Push? = null,
 )
+
+/** A tempo push building up between two moments of a song; [by] is the share the speed lane already holds (0.04 = 4%). */
+class Push(val startSec: Double, val endSec: Double, val by: Double) {
+    /** What to multiply the lane's speed at [pos] by for a push of [wanted] instead. */
+    fun scale(pos: Double, wanted: Double): Double {
+        val through = ((pos - startSec) / (endSec - startSec)).coerceIn(0.0, 1.0)
+        return (1 + wanted * through) / (1 + by * through)
+    }
+}
 
 /**
  * Plans what happens inside a track from its structure.
@@ -247,8 +258,12 @@ object Performer {
         showpiece: Boolean = true,
         /** Whether this song may have a one-beat cut (never two songs running). */
         allowCut: Boolean = false,
+        /** A calm mood: the song plays as it is, only gliding to the set's tempo. */
+        calm: Boolean = false,
+        /** How far to push the tempo (0.04 = 4%); null leaves it to the DJ. */
+        pushBy: Double? = null,
     ): Performance {
-        val trickster = mode == MixMode.TRICKSTER
+        val trickster = mode == MixMode.TRICKSTER && !calm
         val bar = t.barSec
         val beat = t.beatSec
         val target = TransitionPlanner.speedFor(masterBpm, t.bpm).coerceIn(1 - MAX_STRETCH, 1 + MAX_STRETCH)
@@ -261,8 +276,9 @@ object Performer {
 
         // Tempo push across the first full main section after the glide.
         val pushStart = (max(entryBar + 8, t.introEndBar)..t.outroStartBar - 32)
-            .firstOrNull { t.isPhraseStart(it) && t.energyIn(it, it + 8) >= LOUD }
-        val pushed = min(target * (1 + push(mode)), 1 + MAX_STRETCH)
+            .firstOrNull { (!calm || pushBy != null) && t.isPhraseStart(it) && t.energyIn(it, it + 8) >= LOUD }
+        val pushed = if (pushBy != null) target * (1 + pushBy) else min(target * (1 + push(mode)), 1 + MAX_STRETCH)
+        val push = pushStart?.let { Push(t.barTime(it), t.barTime(it + 32), if (pushed / target - 1 >= 0.005) pushed / target - 1 else 0.0) }
         // A track already stretched as far as it goes has no room left to push.
         if (pushStart != null && pushed / target - 1 >= 0.005) {
             speedRamps += Ramp(t.barTime(pushStart), t.barTime(pushStart + 32), target.toFloat(), pushed.toFloat())
@@ -271,6 +287,7 @@ object Performer {
 
         // Smooth mode: glide and tempo push, and one gentle swell into the song's main drop.
         // Nothing that interrupts the track: no rolls, gaps or bass kills.
+        if (calm) return Performance(events, Lane(speedRamps, startSpeed.toFloat()), null, tricks, target, push = push)
         if (!trickster) {
             val swell = smoothSwell(t, entryBar)
             swell?.let { (events1, trick) ->
@@ -279,7 +296,7 @@ object Performer {
             }
             // One flourish a song: a duck only where there was no swell.
             if (allowCut && swell == null) OneBeatCut.plan(t, entryBar, mode)?.let { events += it.event; tricks += it.trick }
-            return Performance(events, Lane(speedRamps, startSpeed.toFloat()), null, tricks, target)
+            return Performance(events, Lane(speedRamps, startSpeed.toFloat()), null, tricks, target, push = push)
         }
 
         // The song's one real drop: quiet run-up, then the energy lands on a phrase start, with a
@@ -465,7 +482,7 @@ object Performer {
             }
             tricks += Trick(label, from, to)
         }
-        return Performance(events, Lane(speedRamps, startSpeed.toFloat()), replay, tricks.sortedBy { it.startSec }, target, keyLiftSec)
+        return Performance(events, Lane(speedRamps, startSpeed.toFloat()), replay, tricks.sortedBy { it.startSec }, target, keyLiftSec, push)
     }
 
     /**

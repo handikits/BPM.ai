@@ -363,7 +363,7 @@ private suspend fun shareCards(context: Context, layers: List<GraphicsLayer>) {
     val uris = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "shares").apply { mkdirs() }
         bitmaps.mapIndexed { i, b ->
-            val file = File(dir, "firethedj-wrapped-${i + 1}.png")
+            val file = File(dir, "bpm-ai-wrapped-${i + 1}.png")
             file.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
             FileProvider.getUriForFile(context, "${context.packageName}.shares", file)
         }
@@ -448,7 +448,7 @@ private fun WrappedCard(kind: CardKind, s: ListeningStats, range: StatsRange, ar
             RankList(s.songs.drop(1), Color(0xFF1B1B1F), 17.sp)
         }
         CardKind.SUMMARY -> CardFrame(Color.White, Color(0xFF1B1B1F), brandBar = true) {
-            Text(if (month) "My month in one card" else "My FireTheDJ in one card", fontSize = 30.sp, lineHeight = 32.sp, fontWeight = FontWeight.Black)
+            Text(if (month) "My month in one card" else "My BPM.ai in one card", fontSize = 30.sp, lineHeight = 32.sp, fontWeight = FontWeight.Black)
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
                     SummaryFigure(formatHeard(s.heardSec).substringBefore(" m").let { if (" h " in it) it.substringBefore(" h ") + " h" else "$it m" }, "mixed")
@@ -475,8 +475,8 @@ private fun CardFrame(ground: Color, ink: Color, modifier: Modifier = Modifier, 
         Box(Modifier.fillMaxSize().clip(RoundedCornerShape(28.dp)).background(ground).then(modifier)) {
             Column(Modifier.fillMaxSize().padding(24.dp).padding(bottom = if (brandBar) 0.dp else 26.dp), verticalArrangement = Arrangement.SpaceBetween) { content() }
             if (brandBar) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(54.dp).background(Glass.Ember).padding(horizontal = 24.dp), contentAlignment = Alignment.CenterStart) {
-                Text("FireTheDJ", color = Color(0xFF1B1B1F), fontSize = 16.sp, fontWeight = FontWeight.Black)
-            } else Text("FireTheDJ", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.BottomStart).padding(24.dp))
+                Text("BPM.ai", color = Color(0xFF1B1B1F), fontSize = 16.sp, fontWeight = FontWeight.Black)
+            } else Text("BPM.ai", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.align(Alignment.BottomStart).padding(24.dp))
         }
     }
 }

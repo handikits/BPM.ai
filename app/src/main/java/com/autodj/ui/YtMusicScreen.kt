@@ -117,7 +117,7 @@ fun YtMusicScreen(
         ) {
             item {
                 Text(
-                    if (embedded) "Tap a playlist to add it. Every song streams from YouTube; nothing to sign in to."
+                    if (embedded) "Tap a playlist to add it. Every song streams from YouTube."
                     else "Curated playlists from YouTube Music. Tap one to add it; its tracks are analysed, then mixed.",
                     color = Glass.Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                 )
@@ -199,12 +199,17 @@ internal fun StatusLine(state: ImportState, tapped: String?, color: Color = YT_R
                 if (found == null || found.second == 0) LinearProgressIndicator(Modifier.fillMaxWidth(), color = color, trackColor = Dj.Border)
                 else LinearProgressIndicator({ found.first / found.second.toFloat() }, Modifier.fillMaxWidth(), color = color, trackColor = Dj.Border)
             }
-            is ImportState.Done -> Text(
-                "Added \"${state.name}\" · ${state.tracks} tracks" +
-                    (if (state.missing > 0) " (${state.missing} not found on YouTube)" else "") +
-                    ". They show up in the Library as they're analysed.",
-                color = Dj.BlueText, fontSize = 13.sp,
-            )
+            is ImportState.Done -> {
+                Text(
+                    "Added \"${state.name}\" · ${state.tracks} tracks" +
+                        (if (state.missing > 0) " (${state.missing} not found on YouTube)" else "") +
+                        ". They show up in the Library as they're analysed.",
+                    color = Dj.BlueText, fontSize = 13.sp,
+                )
+                val start = LocalStartPlaylist.current
+                val added = state.link
+                if (start != null && added != null) Action("Start a set from it") { start(added) }
+            }
             is ImportState.Failed -> Text(state.reason, color = Dj.Warn, fontSize = 13.sp)
             ImportState.Idle -> Unit
         }

@@ -73,7 +73,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TasteSurvey(initial: Taste.Survey?, onSkip: () -> Unit, onDone: (Taste.Survey) -> Unit) {
+fun TasteSurvey(initial: Taste.Survey?, onRestored: (() -> Unit)? = null, onSkip: () -> Unit, onDone: (Taste.Survey) -> Unit) {
     var step by rememberSaveable { mutableStateOf(0) }
     val languages = remember { mutableStateListOf<String>().apply { addAll(initial?.languages ?: listOfNotNull(phoneLanguage())) } }
     val genres = remember { mutableStateListOf<String>().apply { addAll(initial?.genres.orEmpty()) } }
@@ -112,6 +112,7 @@ fun TasteSurvey(initial: Taste.Survey?, onSkip: () -> Unit, onDone: (Taste.Surve
                             LANGUAGES.forEach { l -> LanguageChip(l, l in languages) { if (l in languages) languages.remove(l) else languages.add(l) } }
                         }
                         Text("Your phone's language is picked for you to start.", color = Glass.Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 16.dp))
+                        if (onRestored != null) RestoreFromDrive(onRestored)
                     }
                     1 -> GENRES.chunked(2).forEach { row ->
                         Row(Modifier.padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

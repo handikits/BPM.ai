@@ -25,7 +25,7 @@ import java.security.MessageDigest
 object SponsorBlock {
     private const val TAG = "AutoDJ"
     private const val API = "https://sponsor.ajay.app/api/skipSegments/"
-    private const val USER_AGENT = "FireTheDJ (https://github.com/suryablaze02-byte/FireTheDJ)"
+    private const val USER_AGENT = "BPM.ai"
     private const val PREFS = "sponsorblock"
 
     /** Marked parts change as people vote: ask again after a month. */

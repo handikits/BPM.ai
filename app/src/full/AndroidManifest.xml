@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The GitHub build: casting to a Chromecast and updating itself from GitHub releases. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Casting to a Chromecast: capturing FireTheDJ's own audio to stream it to the TV. -->
+    <!-- Casting to a Chromecast: capturing BPM.ai's own audio to stream it to the TV. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-    <!-- In-app updates: installing a newer FireTheDJ downloaded from its GitHub releases. -->
+    <!-- In-app updates: installing a newer BPM.ai downloaded from its GitHub releases. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application>

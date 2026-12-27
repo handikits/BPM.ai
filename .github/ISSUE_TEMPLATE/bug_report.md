@@ -15,6 +15,6 @@ A clear description of the problem.
 
 **Track names / moment in the set** (for mixing problems)
 
-**Phone, Android version, FireTheDJ version**
+**Phone, Android version, BPM.ai version**
 
 **Log** (optional: `adb logcat -s AutoDJ:I`)

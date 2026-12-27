@@ -1,14 +1,14 @@
-# Contributing to FireTheDJ
+# Contributing to BPM.ai
 
 Thanks for wanting to help. Bug reports, ideas and pull requests are all welcome.
 
 ## Reporting a bug
 
-Open an [issue](https://github.com/suryablaze02-byte/FireTheDJ/issues/new/choose) with:
+Open an [issue](https://github.com/handikits/BPM.ai/issues/new/choose) with:
 
-- your phone, Android version and FireTheDJ version;
+- your phone, Android version and BPM.ai version;
 - what you did, what you expected and what happened instead;
-- for anything about a mix: the track names and the moment. FireTheDJ logs every analysed track
+- for anything about a mix: the track names and the moment. BPM.ai logs every analysed track
   and every planned transition under the `AutoDJ` tag: `adb logcat -s AutoDJ:I`.
 
 ## Suggesting a feature
@@ -26,7 +26,7 @@ visualizer is easiest to discuss with a short description of how it should sound
 4. Make sure everything passes:
 
    ```bash
-   ./gradlew testPhoneDebugUnitTest assemblePhoneDebug assembleTvDebug
+   ./gradlew testPhoneFullDebugUnitTest assemblePhoneFullDebug
    ```
 
 5. Describe what changed and how you tested it, on a phone if it touches playback.

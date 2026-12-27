@@ -1,5 +1,17 @@
 package com.autodj.ui
 
+import androidx.compose.ui.draw.rotate
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.BoxScope
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -7,6 +19,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -76,7 +90,7 @@ import kotlin.math.roundToInt
 /** Deck colours: the playing deck orange, the incoming one blue (told apart by lightness too). */
 private val DeckA = Color(0xFFFF9F0A)
 private val DeckB = Color(0xFF64B5FF)
-private val DeckBText: Color @Composable @ReadOnlyComposable get() = if (LocalGlassDark.current) Color(0xFF8FC2FF) else Color(0xFF1F6FC2)
+internal val DeckBText: Color @Composable @ReadOnlyComposable get() = if (LocalGlassDark.current) Color(0xFF8FC2FF) else Color(0xFF1F6FC2)
 private val AText: Color @Composable @ReadOnlyComposable get() = if (LocalGlassDark.current) Color(0xFFFFD9B8) else Color(0xFF8A4600)
 private val BText: Color @Composable @ReadOnlyComposable get() = if (LocalGlassDark.current) Color(0xFFCFE4FF) else Color(0xFF1F4F8A)
 
@@ -106,6 +120,13 @@ fun TwoDeckScreen(
     languageOf: (String) -> String?,
     tv: TvDeckButtons? = null,
     onVibe: () -> Unit = {},
+    /** Makes a song of the set the next one. */
+    queue: QueueActions = QueueActions(),
+    /** Whether the playing song is liked; like takes it back, dislike hides it from every set. */
+    liked: Boolean = false,
+    onLike: () -> Unit = {},
+    onDislike: () -> Unit = {},
+    sleep: com.autodj.dj.SleepTimer? = null,
 ) {
     val deck = state.current
     val track = state.set.getOrNull(state.index)
@@ -134,9 +155,21 @@ fun TwoDeckScreen(
             chip = state.trickNow?.let { "Now: $it" } ?: state.trickNext?.let { "$it in ${formatTime(state.secondsToTrick ?: 0.0)}" },
             artworkPath = artwork[deck.uri], visual = visual, roomy = roomy,
             modifier = Modifier.weight(1f),
+            // In the corners the round record leaves free. A TV's remote has no way to them.
+            corners = if (tv != null) null else ({
+                val size = if (roomy) 48.dp else 38.dp
+                if (sleep != null) SleepButton(sleep, size, Modifier.align(Alignment.TopStart))
+                GlassIconButton("Dislike: never play this song again", modifier = Modifier.align(Alignment.BottomStart), size = size, onClick = onDislike) {
+                    Icon(Icons.Outlined.ThumbUp, null, tint = Glass.Text, modifier = Modifier.size(size * 0.46f).rotate(180f))
+                }
+                GlassIconButton(if (liked) "Liked. Tap to take the like back" else "Like this song", modifier = Modifier.align(Alignment.BottomEnd), size = size,
+                    fill = if (liked) Glass.Ember else Glass.Fill, onClick = onLike) {
+                    Icon(if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, null, tint = if (liked) Glass.OnAccent else Glass.Text, modifier = Modifier.size(size * 0.48f))
+                }
+            }),
         )
         MixerPanel(
-            state, visual, artwork, coming, onToggle, onStop, onSkip, onFullSong, onOpenEffects, onVibe, tv,
+            state, visual, artwork, coming, onToggle, onStop, onSkip, onFullSong, onOpenEffects, onVibe, queue, tv,
             Modifier.width(if (tv != null) 300.dp else if (roomy) 320.dp else 220.dp).fillMaxHeight(),
         )
         // Deck B: the next song, cued, then mixing in.
@@ -192,6 +225,8 @@ private fun DeckPanel(
     visual: () -> VisualFrame?,
     modifier: Modifier,
     roomy: Boolean = false,
+    /** Drawn over the record's corners. */
+    corners: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     Column(
         modifier.fillMaxHeight().clip(RoundedCornerShape(20.dp)).background(if (LocalGlassDark.current) Color.White.copy(alpha = if (live) 0.07f else 0.04f) else Color.White.copy(alpha = if (live) 0.6f else 0.42f))
@@ -209,7 +244,8 @@ private fun DeckPanel(
         }
         Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {
             // The record: live spectrum while the deck plays, the cover waiting while it's cued.
-            Box(Modifier.weight(1f, fill = false).size(if (roomy) 340.dp else 160.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.weight(1f, fill = false).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(Modifier.sizeIn(maxWidth = if (roomy) 340.dp else 160.dp, maxHeight = if (roomy) 340.dp else 160.dp).aspectRatio(1f, matchHeightConstraintsFirst = true), contentAlignment = Alignment.Center) {
                 if (live) {
                     DjVisualizer(visual, artworkPath, track.uri, title, Modifier.fillMaxSize(), only = only, showLabels = false, glass = true)
                 } else {
@@ -228,6 +264,8 @@ private fun DeckPanel(
                         GlassRecord(artworkPath, track.uri, title)
                     }
                 }
+            }
+            corners?.invoke(this)
             }
             Text(title, color = Glass.Text, fontSize = if (roomy) 26.sp else 17.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             Text(details, color = Glass.Muted, fontSize = if (roomy) 15.sp else 12.sp, maxLines = if (roomy) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
@@ -281,7 +319,7 @@ private fun MixerPanel(
     state: EngineState,
     visual: () -> VisualFrame?,
     artwork: Map<String, String>,
-    /** How many songs to show coming up; 0 keeps the phone's plain column (no plan, no queue). */
+    /** Above 0 there is room for the songs coming up; 0 keeps the phone's plain column (no plan, no queue). */
     coming: Int,
     onToggle: () -> Unit,
     onStop: () -> Unit,
@@ -289,6 +327,7 @@ private fun MixerPanel(
     onFullSong: () -> Unit,
     onOpenEffects: (() -> Unit)?,
     onVibe: () -> Unit,
+    queue: QueueActions,
     tv: TvDeckButtons?,
     modifier: Modifier,
 ) {
@@ -335,12 +374,12 @@ private fun MixerPanel(
         if (coming > 0) {
             // A big screen or a TV: the effects in this mix, then what's coming and how far in the set is.
             // On a TV the list gives way to a bigger Coming up.
-            EffectsPanel(state, visual, onOpenEffects, if (tv != null) 28.sp else 32.sp, list = tv == null)
+            EffectsPanel(state, visual, onOpenEffects, if (tv != null) 28.sp else 32.sp, list = tv == null, rows = 2)
             if (state.canChangeVibe) VibeCard(state, onVibe, wide = true)
             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ComingUp(state, artwork, coming)
-                    SetProgress(state, compact = tv != null)
+                    ComingUp(state, artwork, queue, Modifier.weight(1f, fill = false))
+                    SetProgress(state, compact = true)
                 }
             }
         } else {
@@ -370,29 +409,6 @@ private fun PhaseStrip(phases: List<PhaseUi>, progress: Float?, modifier: Modifi
         }
         if (progress != null) BoxWithConstraints(Modifier.fillMaxWidth().height(7.dp)) {
             Box(Modifier.offset(x = maxWidth * progress.coerceIn(0f, 1f) - 1.dp).width(2.dp).fillMaxHeight().background(Glass.Text))
-        }
-    }
-}
-
-/** The next songs in the set, with their cover, BPM and key; the first is the one the next mix brings in. */
-@Composable
-internal fun ComingUp(state: EngineState, artwork: Map<String, String>, count: Int, onVibe: (() -> Unit)? = null) {
-    val ahead = state.set.drop(state.index + 1).take(count)
-    if (ahead.isEmpty()) return
-    Card {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("COMING UP", color = Glass.Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
-            if (onVibe != null) VibeLinkButton(onVibe)
-        }
-        ahead.forEachIndexed { i, t ->
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Artwork(artwork[t.uri], t.uri, t.title, Modifier.size(38.dp), RoundedCornerShape(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(displayTitle(t.title, t.artist), color = Glass.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${t.bpm.roundToInt()} BPM · ${Camelot.code(t.keyPc, t.keyMinor)}", color = Glass.Muted, fontSize = 12.sp, maxLines = 1)
-                }
-                if (i == 0) Text("NEXT", color = DeckBText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
         }
     }
 }
@@ -538,7 +554,7 @@ private fun Bar(progress: Float, color: Color, modifier: Modifier, height: Dp) {
 }
 
 @Composable
-private fun Card(modifier: Modifier = Modifier, highlight: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+internal fun Card(modifier: Modifier = Modifier, highlight: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
             .background(if (highlight) Color(0x1AFF8A3D) else CardFill)

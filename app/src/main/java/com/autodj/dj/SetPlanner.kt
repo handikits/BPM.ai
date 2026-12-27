@@ -7,13 +7,86 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 import kotlin.random.Random
 
-/** What the listener wants from the set's energy. [PLANNED] is the set's own arc. */
-enum class SetEnergy(val label: String, val hint: String) {
+/**
+ * What the listener wants from the set: how much energy, and for the moods how it should feel.
+ * [level] is the energy held throughout (0 = the calmest songs there are, 1 = the biggest);
+ * [PLANNED] has none and follows the set's own party arc. A [calm] one is mixed without tricks.
+ */
+enum class SetEnergy(val label: String, val hint: String, val level: Double? = null, val calm: Boolean = false) {
     PLANNED("As planned", "Builds, peaks, ends big"),
-    WARM_UP("Warm up", "Easy, building slowly"),
-    PEAK("Peak", "Full dancefloor"),
-    WIND_DOWN("Wind down", "Easing off"),
-    BANGERS("Only bangers", "Big songs only, no slow ones"),
+    WARM_UP("Warm up", "Easy, building slowly", 0.3),
+    PEAK("Peak", "Full dancefloor", 0.9),
+    WIND_DOWN("Wind down", "Easing off", 0.2),
+    BANGERS("Only bangers", "Big songs only, no slow ones", 0.9),
+    HAPPY("Feel good", "Bright and sunny", 0.6),
+    CHILL("Chill", "Soft and unhurried", 0.15, calm = true),
+    FOCUS("Focus", "Steady, little singing", 0.35, calm = true),
+    ROMANTIC("Romantic", "Slow songs, sung", 0.2, calm = true),
+    MOODY("Moody", "Dark, minor keys", 0.35, calm = true),
+    WORKOUT("Workout", "Fast and driving", 0.85),
+    ;
+
+    /** Its name where a mood is picked before a set: the set's own arc is the party one. */
+    val moodName get() = if (this == PLANNED) "Party" else label
+
+    /** How badly [t] suits the mood, 0..1, by its sound: tempo, key, singing, brightness. 0 where there is no mood. */
+    fun mismatch(t: TrackInfo): Double {
+        fun over(x: Double, from: Double, to: Double) = ((x - from) / (to - from)).coerceIn(0.0, 1.0)
+        val singing = over(t.vocalIn(0, t.barCount), 0.2, 0.6)
+        val bright = over(t.features.centroidHz, 1200.0, 3000.0)
+        val busy = over(t.features.onsetRate, 2.0, 6.0)
+        return when (this) {
+            CHILL -> 0.5 * busy + 0.5 * over(t.bpm, 95.0, 130.0)
+            FOCUS -> 0.7 * singing + 0.3 * busy
+            ROMANTIC -> 0.4 * over(t.bpm, 90.0, 125.0) + 0.3 * busy + 0.3 * (1 - singing)
+            HAPPY -> (if (t.keyMinor) 0.6 else 0.0) + 0.4 * (1 - bright)
+            MOODY -> (if (t.keyMinor) 0.0 else 0.6) + 0.4 * bright
+            WORKOUT -> 0.6 * (1 - over(t.bpm, 105.0, 128.0)) + 0.4 * (1 - busy)
+            else -> 0.0
+        }
+    }
+
+    companion object {
+        /** The moods offered before a set starts. */
+        val MOODS = listOf(PLANNED, HAPPY, CHILL, FOCUS, ROMANTIC, MOODY, WORKOUT)
+    }
+}
+
+/** How alike two songs sound, for a mix made around one of them. */
+object Alike {
+    /** 0 = the same sound; around 1 they have little in common. Rhythm, brightness, tempo (half and double count as equal) and loudness. */
+    fun distance(a: TrackInfo, b: TrackInfo): Double {
+        val va = a.features.vector()
+        val vb = b.features.vector()
+        val sound = sqrt(va.indices.sumOf { (va[it] - vb[it]) * (va[it] - vb[it]) })
+        return sound * 0.6 + abs(TransitionPlanner.speedFor(a.bpm, b.bpm) - 1) * 2 + abs(a.loudnessDb - b.loudnessDb) / 30
+    }
+
+    /** Whether [t] belongs in a mix around [seed]: its genre unless it sounds nothing like it, or another genre that sounds much like it. */
+    fun belongs(seed: TrackInfo, t: TrackInfo) = distance(seed, t) < if (t.genreFamily == seed.genreFamily) SAME_GENRE else OTHER_GENRE
+
+    private const val SAME_GENRE = 1.3
+    private const val OTHER_GENRE = 0.6
+}
+
+/** The tempos a set may use. At either end of the scale that side is open: 60 means 60 and slower. */
+data class TempoRange(val min: Int = LOWEST, val max: Int = HIGHEST) {
+    val isAny get() = min <= LOWEST && max >= HIGHEST
+
+    fun has(bpm: Double) = (min <= LOWEST || bpm >= min - 0.5) && (max >= HIGHEST || bpm <= max + 0.5)
+
+    val label get() = when {
+        isAny -> "Any tempo"
+        min <= LOWEST -> "Up to $max BPM"
+        max >= HIGHEST -> "$min BPM and up"
+        else -> "$min–$max BPM"
+    }
+
+    companion object {
+        const val LOWEST = 60
+        const val HIGHEST = 190
+        val ANY = TempoRange()
+    }
 }
 
 /**
@@ -70,12 +143,15 @@ object SetPlanner {
      * Any of the set's quieter tracks can open it (with a [shape]: its lowest-energy third), so
      * the same playlist takes a different route every time but never peaks in the first song.
      */
-    fun opener(tracks: List<TrackInfo>, random: Random = Random.Default, shape: SetShape? = null): TrackInfo =
-        openers(tracks, shape).random(random)
+    fun opener(tracks: List<TrackInfo>, random: Random = Random.Default, shape: SetShape? = null, energy: SetEnergy = SetEnergy.PLANNED): TrackInfo =
+        openers(tracks, shape, energy).random(random)
 
-    /** The songs a set may open with: the calmest third when the set has an arc, else any. */
-    fun openers(tracks: List<TrackInfo>, shape: SetShape? = null): List<TrackInfo> =
-        if (shape == null) tracks else tracks.sortedBy { shape.energyOf(it) }.take(maxOf(1, tracks.size / 3))
+    /** The songs a set may open with: the calmest third when the set has an arc (with a mood, the third that suits it best), else any. */
+    fun openers(tracks: List<TrackInfo>, shape: SetShape? = null, energy: SetEnergy = SetEnergy.PLANNED): List<TrackInfo> {
+        if (shape == null) return tracks
+        val mood = energy.takeIf { it in SetEnergy.MOODS }?.level
+        return tracks.sortedBy { if (mood == null) shape.energyOf(it) else abs(shape.energyOf(it) - mood) + energy.mismatch(it) }.take(maxOf(1, tracks.size / 3))
+    }
 
     /**
      * The next track from [remaining] after [current]. With [random], picks among the tracks
@@ -97,6 +173,8 @@ object SetPlanner {
         avoid: List<TrackInfo> = emptyList(),
         /** The energy asked for: the arc, or a level the listener chose in Change the vibe. */
         energy: SetEnergy = SetEnergy.PLANNED,
+        /** How much the listener likes a song, -1..1 (see [LearnedTaste]). */
+        liking: (TrackInfo) -> Double = { 0.0 },
     ): TrackInfo? {
         if (remaining.isEmpty()) return null
         val mine = lyrics(current)
@@ -108,6 +186,8 @@ object SetPlanner {
             transitionCost(current, it) +
                 (if (shape != null && target != null) pull * abs(shape.energyOf(it) - target) else 0.0) +
                 (if (shape != null && keepsFinale && shape.heldForFinale(it, progress)) FINALE_HOLD else 0.0) +
+                MOOD_WEIGHT * energy.mismatch(it) -
+                TASTE_WEIGHT * liking(it) +
                 away(it)
         }
         // Looking for shared words is slow, so the likeliest songs go first and the search ends at the
@@ -131,6 +211,12 @@ object SetPlanner {
 
     /** An energy the listener asked for pulls harder than the set's own arc. */
     private const val CHOSEN_ENERGY_WEIGHT = 6.0
+
+    /** What a song that is all wrong for the mood costs: more than a key clash, less than a bad tempo jump. */
+    private const val MOOD_WEIGHT = 6.0
+
+    /** What the listener's taste is worth: enough to decide between songs that both fit, never a clash. */
+    private const val TASTE_WEIGHT = 2.5
 
     /** Fewer songs than this left to pick from isn't a vibe worth changing to. */
     const val MIN_VIBE_SONGS = 3
@@ -193,13 +279,14 @@ object SetPlanner {
         setSize: Int = 0,
         hour: Int = -1,
         energy: SetEnergy = SetEnergy.PLANNED,
+        liking: (TrackInfo) -> Double = { 0.0 },
     ): List<TrackInfo> {
         val left = remaining.toMutableList()
         val result = mutableListOf<TrackInfo>()
         var at = current
         while (left.isNotEmpty()) {
             val progress = (atIndex + result.size + 1).toDouble() / maxOf(1, setSize - 1)
-            val next = pickNext(at, left, shape = shape, progress = progress, hour = hour, energy = energy)!!
+            val next = pickNext(at, left, shape = shape, progress = progress, hour = hour, energy = energy, liking = liking)!!
             left.remove(next)
             result += next
             at = next
@@ -282,12 +369,7 @@ class SetShape(tracks: List<TrackInfo>) {
          * again once it's nearly morning.
          */
         fun target(progress: Double, hour: Int = -1, energy: SetEnergy = SetEnergy.PLANNED): Double {
-            when (energy) {
-                SetEnergy.PLANNED -> Unit
-                SetEnergy.WARM_UP -> return 0.3
-                SetEnergy.PEAK, SetEnergy.BANGERS -> return 0.9
-                SetEnergy.WIND_DOWN -> return 0.2
-            }
+            energy.level?.let { return it }
             val p = progress.coerceIn(0.0, 1.0)
             val arc = when {
                 p < 0.2 -> 0.25 // opening: let the room arrive

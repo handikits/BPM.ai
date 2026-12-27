@@ -18,7 +18,7 @@ data class SpotifyCard(
 data class SpotifySection(val title: String, val cards: List<SpotifyCard>)
 
 /**
- * Spotify's curated playlists FireTheDJ offers, by section. Spotify has no public way to list
+ * Spotify's curated playlists BPM.ai offers, by section. Spotify has no public way to list
  * or search them without signing in, so they're a fixed list: each id was checked against its
  * public page (2026-10-30). Spotify refreshes their songs; a retired playlist fails to import
  * and should be dropped here.

@@ -91,6 +91,9 @@ enum class Recipe(
 
     /** The set opener only: one song's beat under another's voice, then that song's own beat (see [DoubleStart]). */
     DOUBLE_START("Double start", cut = false),
+
+    /** One song fades out as the other fades in, nothing added: for songs whose beats can't be matched, or when asked for. */
+    FADE("Simple fade", cut = false),
 }
 
 /** The loop a [Recipe.LOOP_MIX] repeats: 4 bars when the deck can hold them, else 2. */
@@ -114,8 +117,23 @@ enum class MixMode(val label: String) {
  * phrase. [options] are the lengths to try, longest first; the planner takes the one nearest
  * [target] that both songs have room for.
  */
-class BlendLength(val target: Int, val options: List<Int>) {
+class BlendLength(val target: Int, val options: List<Int>, /** What each halving or doubling away from [target] costs. */ val weight: Double = 0.6) {
     companion object {
+        /** What [length] makes of the genre's own, for bars of [barSec]. */
+        internal fun of(family: String, mode: MixMode, length: MixLength, barSec: Double): BlendLength {
+            val own = of(family, mode)
+            return when (length) {
+                MixLength.NORMAL -> own
+                MixLength.SHORT -> BlendLength(if (own.target >= 16) 8 else 4, listOf(8, 4))
+                MixLength.LONG -> {
+                    val bars = MixTiming(length, barSec).overlapBars
+                    // A genre that blends for longer yet keeps to it. Shorter ones are for songs with no room.
+                    val target = if (mode == MixMode.SMOOTH && own.target > 16) own.target else bars
+                    BlendLength(target, (own.options.filter { it > bars && it <= target } + bars + listOf(8, 4)).distinct(), weight = 2.0)
+                }
+            }
+        }
+
         fun of(family: String, mode: MixMode): BlendLength {
             val (target, options) = when (family) {
                 Genres.TECHNO -> 64 to listOf(64, 32, 16)
@@ -282,6 +300,8 @@ object DecisionEngine {
         base[Recipe.VOCAL_TEASE] = Double.NEGATIVE_INFINITY
         // The Double start opens a set; it is never a mix between two songs.
         base[Recipe.DOUBLE_START] = Double.NEGATIVE_INFINITY
+        // The plain fade is never the DJ's own idea: the listener asks for it.
+        base[Recipe.FADE] = Double.NEGATIVE_INFINITY
         // The regional drums are for music with a regional flavour (Indian, Latin, Arabic) only.
         val indian = SfxDressing.regional(a) || SfxDressing.regional(b)
         if (indian) indianCuts.forEach { (r, s) -> base[r] = maxOf(base[r] ?: 0.0, s) }
@@ -344,7 +364,8 @@ internal class RecipeBuilder(
     private val exitSec: Double,
     private val entrySec: Double,
     tempoMultiple: Double,
-    beatmatched: Boolean,
+    private val beatmatched: Boolean,
+    length: MixLength = MixLength.NORMAL,
 ) {
     class Built(
         val aPlan: FxPlan,
@@ -368,7 +389,10 @@ internal class RecipeBuilder(
      * and B's bass only comes up as A fades (one bassline at a time). The
      * echo and reverb tails ring on after A's dry signal has gone.
      */
-    private val overlapSec = if (beatmatched) a.barSec else 2 * a.beatSec
+    private val overlapSec = (if (beatmatched) a.barSec else 2 * a.beatSec) * if (length == MixLength.LONG) 2 else 1
+
+    private val timing = MixTiming(length, a.barSec)
+    private val long = timing.long
 
     /** The B track time that plays alongside A track time [aSec]. */
     private fun toB(aSec: Double) = entrySec + (aSec - exitSec) * ratio
@@ -419,19 +443,20 @@ internal class RecipeBuilder(
         Recipe.DROP_SWAP -> dropSwap()
         Recipe.BRAKE_STOP -> brakeStop()
         Recipe.DRUM_FILL_CUT -> drumFillCut(drum)
-        Recipe.BREAKDOWN_SWAP -> breakdownSwap()
+        Recipe.BREAKDOWN_SWAP -> breakdownSwap(mixBars)
         Recipe.LOOP_RAMP -> loopRamp(rampBars, rampTo)
         Recipe.VOCAL_SWAP -> vocalSwap(short)
         Recipe.BASS_DROP -> bassDrop(mixBars - 1)
         Recipe.WEAVE -> weave(mixBars)
         Recipe.BASS_SWAP_BLEND, Recipe.PHASER_BLEND, Recipe.FLANGER_BLEND -> blend(recipe, mixBars)
         Recipe.FILTER_FADE -> filterFade(mixBars)
+        Recipe.FADE -> fade(mixBars)
         Recipe.LOFI_FADE -> lofiFade(mixBars)
-        Recipe.ECHO_OUT -> echoOut()
-        Recipe.REVERB_WASH -> reverbWash()
+        Recipe.ECHO_OUT -> if (mixBars > 0) soaked(recipe, mixBars) else echoOut()
+        Recipe.REVERB_WASH -> if (mixBars > 0) soaked(recipe, mixBars) else reverbWash()
         Recipe.LOOP_MIX -> loopMix(mixBars)
-        Recipe.ACAPELLA_MASHUP -> acapellaMashup()
-        Recipe.VOCAL_CARRY -> vocalCarry()
+        Recipe.ACAPELLA_MASHUP -> acapellaMashup(mixBars)
+        Recipe.VOCAL_CARRY -> vocalCarry(mixBars)
         Recipe.POWER_CUT -> powerCut()
         Recipe.GATE_BUILD -> gateBuild()
         Recipe.BACKSPIN_DROP -> backspin()
@@ -452,13 +477,15 @@ internal class RecipeBuilder(
         val mid = e + mixBars / 2 * bar
         val end = e + mixBars * bar
         val (aGain, bGain) = crossfade(e, end)
+        // A long one takes its time: the effect creeps in from halfway to the swap, and B opens up right to it.
+        val from = if (long) e + (mid - e) / 2 else mid
         val aEvents = when (recipe) {
             Recipe.PHASER_BLEND -> listOf(
-                FxEvent(FxType.PHASER, mid, end, 0f, 0.8f, p1 = 0.3f),
+                FxEvent(FxType.PHASER, from, end, 0f, 0.8f, p1 = 0.3f),
                 FxEvent(FxType.TREMOLO, end - 2 * bar, end, 0f, 0.4f, p1 = 0.5f),
             )
-            Recipe.FLANGER_BLEND -> listOf(FxEvent(FxType.FLANGER, mid, end, 0f, 0.7f, p1 = 0.25f))
-            else -> emptyList()
+            Recipe.FLANGER_BLEND -> listOf(FxEvent(FxType.FLANGER, from, end, 0f, 0.7f, p1 = 0.25f))
+            else -> if (long) listOf(FxEvent(FxType.REVERB, mid + (end - mid) / 2, end, 0f, 0.5f, p1 = 3.0f)) else emptyList()
         }
         // Three-band EQ, as a DJ rides it: one song's mids in front at a time (A's until the bass
         // swap, then B's), and A's highs eased down after the swap to make room for B's.
@@ -477,7 +504,7 @@ internal class RecipeBuilder(
             gain = bGain,
             bass = listOf(Ramp(toB(mid - beat / 2), toB(mid + beat / 2), 0f, 1f)),
             events = listOf(
-                FxEvent(FxType.HIGH_PASS, toB(e), toB(e + (mid - e) / 2), 0.4f, 0f),
+                FxEvent(FxType.HIGH_PASS, toB(e), toB(if (long) mid else e + (mid - e) / 2), 0.4f, 0f),
                 FxEvent(FxType.MID_CUT, toB(e), toB(mid), BLEND_MID_CUT, 0f),
             ),
         )
@@ -497,6 +524,21 @@ internal class RecipeBuilder(
     }
 
     /** Different tempos: A sinks under a low-pass into reverb while B opens up from a high-pass. */
+    /** The crossfade alone; only one bassline sounds at a time, so two beats out of step never thump against each other. */
+    private fun fade(mixBars: Int): Built {
+        val e = exitSec
+        val mid = e + mixBars / 2.0 * bar
+        val end = e + mixBars * bar
+        val (aGain, bGain) = crossfade(e, end)
+        // Longer with beats that aren't locked: A's hats and snare go first, so the two drums don't clatter.
+        val loose = long && !beatmatched
+        return Built(
+            aPlan(aGain, listOf(Ramp(mid - beat, mid, 1f, 0f)), if (loose) listOf(FxEvent(FxType.TREBLE_CUT, e, mid, 0f, BLEND_TREBLE_CUT), FxEvent(FxType.TREBLE_CUT, mid, end, BLEND_TREBLE_CUT, 1f)) else emptyList()),
+            bPlan(bGain, listOf(Ramp(toB(mid - beat), toB(mid), 0f, 1f)), if (loose) listOf(FxEvent(FxType.MID_CUT, toB(e), toB(mid), BLEND_MID_CUT, 0f)) else emptyList()),
+            e, end, listOf(Phase("Fade", e, end)),
+        )
+    }
+
     private fun filterFade(mixBars: Int): Built {
         val e = exitSec
         val mid = e + mixBars / 2.0 * bar
@@ -545,21 +587,71 @@ internal class RecipeBuilder(
     /** A's last bar rolls tighter while echoes build; A drops out on the one, B slams in, echoes ring on. */
     private fun echoOut(): Built {
         val p = exitSec
+        val build = timing.buildBars
         val aOut = aPlan(
             gain = aOutAt(p),
             bass = listOf(Ramp(p - bar, p - bar + beat, 1f, 0f)),
             events = listOf(
-                FxEvent(FxType.ECHO, p - 2 * bar, p, 0f, 1f, p1 = 0.75f, p2 = 0.55f),
+                FxEvent(FxType.ECHO, p - build * bar, p, 0f, 1f, p1 = 0.75f, p2 = 0.55f),
                 FxEvent(FxType.LOOP_ROLL, p - bar, p - bar / 2, p1 = 1f),
                 FxEvent(FxType.LOOP_ROLL, p - bar / 2, p, p1 = 0.5f),
-                FxEvent(FxType.REVERB, p - bar, p, 0f, 0.5f, p1 = 2.4f),
+                FxEvent(FxType.REVERB, p - build / 2 * bar, p, 0f, 0.5f, p1 = 2.4f),
             ),
         )
-        val bIn = bDropIn(listOf(FxEvent(FxType.HIGH_PASS, entrySec, toB(p + bar), 0.5f, 0f)))
+        val over = maxOf(bar, overlapSec)
+        val bIn = bDropIn(listOf(FxEvent(FxType.HIGH_PASS, entrySec, toB(p + over), 0.5f, 0f)))
         return Built(
-            aOut, bIn, p - 2 * bar, p + 4 * bar,
-            listOf(Phase("Echo", p - 2 * bar, p - bar), Phase("Roll", p - bar, p), Phase("Crossfade · echo tail", p, p + bar)),
-            handoverSec = p + bar,
+            aOut, bIn, p - build * bar, p + 4 * bar,
+            listOf(Phase("Echo", p - build * bar, p - bar), Phase("Roll", p - bar, p), Phase("Crossfade · echo tail", p, p + over)),
+            handoverSec = p + over,
+        )
+    }
+
+    /**
+     * The long echo-out and reverb wash: the effect starts to build on A alone, and goes on building
+     * all through a full blend into B, until only its tail is left.
+     */
+    private fun soaked(recipe: Recipe, mixBars: Int): Built {
+        val e = exitSec
+        val s = e - MixTiming.SOAK_LEAD_BARS * bar
+        val mid = e + mixBars / 2 * bar
+        val end = e + mixBars * bar
+        val (aGain, bGain) = crossfade(e, end)
+        val echo = recipe == Recipe.ECHO_OUT
+        val soak = if (echo) {
+            listOf(
+                FxEvent(FxType.ECHO, s, mid, 0f, 0.45f, p1 = 0.75f, p2 = 0.5f),
+                FxEvent(FxType.ECHO, mid, end, 0.45f, 1f, p1 = 0.75f, p2 = 0.55f),
+                FxEvent(FxType.HIGH_PASS, mid, end, 0f, 0.5f),
+                FxEvent(FxType.LOOP_ROLL, end - 4 * bar, end - 2 * bar, p1 = 4f),
+                FxEvent(FxType.LOOP_ROLL, end - 2 * bar, end, p1 = 2f),
+                FxEvent(FxType.REVERB, mid, end, 0f, 0.5f, p1 = 2.4f),
+            )
+        } else {
+            listOf(
+                FxEvent(FxType.REVERB, s, mid, 0f, 0.5f, p1 = WASH_SEC),
+                FxEvent(FxType.REVERB, mid, end, 0.5f, 1f, p1 = WASH_SEC),
+                FxEvent(FxType.LOW_PASS, mid, end, 0f, 0.5f),
+            )
+        }
+        val aOut = aPlan(
+            gain = aGain,
+            bass = listOf(Ramp(mid - beat / 2, mid + beat / 2, 1f, 0f)),
+            events = soak + FxEvent(FxType.MID_CUT, mid, end, 0f, BLEND_MID_CUT),
+        )
+        val bIn = bPlan(
+            gain = bGain,
+            bass = listOf(Ramp(toB(mid - beat / 2), toB(mid + beat / 2), 0f, 1f)),
+            events = listOf(
+                FxEvent(FxType.HIGH_PASS, toB(e), toB(mid), 0.45f, 0f),
+                FxEvent(FxType.MID_CUT, toB(e), toB(mid), BLEND_MID_CUT, 0f),
+            ),
+        )
+        val name = if (echo) "Echo" else "Reverb"
+        return Built(
+            aOut, bIn, s, end + 2 * bar,
+            listOf(Phase("$name builds", s, e), Phase("$name · B in", e, mid), Phase("Bass swap", mid, mid + 2 * bar), Phase("$name takes over", mid + 2 * bar, end)),
+            handoverSec = end,
         )
     }
 
@@ -569,19 +661,20 @@ internal class RecipeBuilder(
      */
     private fun reverbWash(): Built {
         val p = exitSec
+        val build = timing.buildBars
         val aOut = aPlan(
             gain = aOutAt(p),
             bass = listOf(Ramp(p - bar, p - bar + beat, 1f, 0f)),
             events = listOf(
-                FxEvent(FxType.REVERB, p - 2 * bar, p, 0.2f, 1f, p1 = WASH_SEC),
-                FxEvent(FxType.LOW_PASS, p - bar, p, 0f, 0.35f),
+                FxEvent(FxType.REVERB, p - build * bar, p, if (long) 0f else 0.2f, 1f, p1 = WASH_SEC),
+                FxEvent(FxType.LOW_PASS, p - build / 2 * bar, p, 0f, 0.35f),
             ),
         )
         val bIn = bDropIn(listOf(FxEvent(FxType.HIGH_PASS, entrySec, toB(p + 2 * bar), 0.5f, 0f)))
         return Built(
-            aOut, bIn, p - 2 * bar, p + 4 * bar,
-            listOf(Phase("Reverb swells", p - 2 * bar, p), Phase("Wash · B in", p, p + 2 * bar)),
-            handoverSec = p + bar,
+            aOut, bIn, p - build * bar, p + 4 * bar,
+            listOf(Phase("Reverb swells", p - build * bar, p), Phase("Wash · B in", p, p + 2 * bar)),
+            handoverSec = p + maxOf(bar, overlapSec),
         )
     }
 
@@ -605,10 +698,10 @@ internal class RecipeBuilder(
      * bars: a live mashup. Both stay up, since A is only its music and B only its voice. Then B's
      * own beat comes in under its singer, the basslines swap, and A eases out over 8 bars.
      */
-    private fun acapellaMashup(): Built {
+    private fun acapellaMashup(mixBars: Int): Built {
         val e = exitSec
-        val swap = e + 8 * bar
-        val end = e + 16 * bar
+        val swap = e + mixBars / 2 * bar
+        val end = e + mixBars * bar
         val aOut = aPlan(
             // Never both near full: A dips under B's voice as B's beat arrives, then fades out.
             gain = listOf(Ramp(swap, swap + bar, 1f, MASHUP_VOICE), Ramp(swap + bar, end, MASHUP_VOICE, 0f, Law.CONSTANT_POWER)),
@@ -640,10 +733,10 @@ internal class RecipeBuilder(
      * The mashup the other way round: A's vocal alone sings over B's intro for 8 bars, with B's bass
      * held back. Then B's bass and full song come in under the voice as it fades over 8 more.
      */
-    private fun vocalCarry(): Built {
+    private fun vocalCarry(mixBars: Int): Built {
         val e = exitSec
-        val swap = e + 8 * bar
-        val end = e + 16 * bar
+        val swap = e + mixBars / 2 * bar
+        val end = e + mixBars * bar
         val aOut = aPlan(
             gain = listOf(Ramp(e, e + bar, 1f, MASHUP_VOICE), Ramp(swap, end, MASHUP_VOICE, 0f, Law.CONSTANT_POWER)),
             bass = listOf(Ramp(e, e + bar, 1f, 0f)),
@@ -681,20 +774,23 @@ internal class RecipeBuilder(
     /** Two bars of tightening gate and rising high-pass build tension, then B crossfades in. */
     private fun gateBuild(): Built {
         val p = exitSec
+        val build = timing.buildBars
+        val s = p - build * bar
+        val half = p - build / 2 * bar
         val aOut = aPlan(
             gain = aOutAt(p),
             bass = emptyList(),
             events = listOf(
-                FxEvent(FxType.GATE, p - 2 * bar, p - bar, 0.4f, 1f, p1 = 0.5f),
-                FxEvent(FxType.GATE, p - bar, p, 1f, 1f, p1 = 0.25f),
-                FxEvent(FxType.HIGH_PASS, p - 2 * bar, p, 0f, 0.7f),
-                FxEvent(FxType.REVERB, p - bar, p, 0f, 0.8f, p1 = 3.0f),
+                FxEvent(FxType.GATE, s, half, if (long) 0f else 0.4f, 1f, p1 = 0.5f),
+                FxEvent(FxType.GATE, half, p, 1f, 1f, p1 = 0.25f),
+                FxEvent(FxType.HIGH_PASS, s, p, 0f, 0.7f),
+                FxEvent(FxType.REVERB, half, p, 0f, 0.8f, p1 = 3.0f),
             ),
         )
         return Built(
-            aOut, bDropIn(), p - 2 * bar, p + 2 * bar,
-            listOf(Phase("Gate 1/8", p - 2 * bar, p - bar), Phase("Gate 1/16", p - bar, p), Phase("Crossfade", p, p + bar)),
-            handoverSec = p + bar,
+            aOut, bDropIn(), s, p + 2 * bar,
+            listOf(Phase("Gate 1/8", s, half), Phase("Gate 1/16", half, p), Phase("Crossfade", p, p + maxOf(bar, overlapSec))),
+            handoverSec = p + maxOf(bar, overlapSec),
         )
     }
 
@@ -742,10 +838,10 @@ internal class RecipeBuilder(
         // The ramp finishes a bar early so the last bar already runs at B's tempo.
         val speed = Ramp(s + bar, p - bar, 1f, rampTo.toFloat())
         return Built(
-            aOut, bIn, s, p + bar,
-            listOf(Phase("Loop", s, s + bar), Phase("Ramp → B tempo", s + bar, p - bar), Phase("Roll", p - bar, p), Phase("Crossfade", p, p + bar)),
+            aOut, bIn, s, p + maxOf(bar, overlapSec),
+            listOf(Phase("Loop", s, s + bar), Phase("Ramp → B tempo", s + bar, p - bar), Phase("Roll", p - bar, p), Phase("Crossfade", p, p + maxOf(bar, overlapSec))),
             speedRamp = speed,
-            handoverSec = p + bar,
+            handoverSec = p + maxOf(bar, overlapSec),
         )
     }
 
@@ -820,13 +916,13 @@ internal class RecipeBuilder(
         val aOut = aPlan(
             gain = aGain,
             bass = listOf(Ramp(d - bar, d - bar + beat / 2, 1f, 0f)),
-            events = listOf(FxEvent(FxType.HIGH_PASS, d - 4 * bar, d, 0f, 0.5f)),
+            events = listOf(FxEvent(FxType.HIGH_PASS, d - (if (long) lead / 2 else 4) * bar, d, 0f, 0.5f)),
         )
         // B's lows trimmed only for the first half of the lead-in; its bass proper lands on the drop.
         val bIn = bPlan(
             gain = bGain,
             bass = listOf(Ramp(toB(d) - 0.01, toB(d), 0f, 1f)),
-            events = listOf(FxEvent(FxType.HIGH_PASS, toB(e), toB(e + lead / 2.0 * bar), 0.4f, 0f)),
+            events = listOf(FxEvent(FxType.HIGH_PASS, toB(e), toB(e + (if (long) lead * 0.75 else lead / 2.0) * bar), 0.4f, 0f)),
         )
         return Built(
             aOut, bIn, e, end,
@@ -883,19 +979,20 @@ internal class RecipeBuilder(
     private fun dropSwap(): Built {
         val p = exitSec
         val gap = p - beat / 2
+        val s = p - timing.preBars(Recipe.DROP_SWAP, 0) * bar
         val aOut = aPlan(
             gain = aCutAt(p),
             bass = listOf(Ramp(p - bar, p - bar + beat / 2, 1f, 0.4f)),
             events = listOf(
-                FxEvent(FxType.HIGH_PASS, p - 2 * bar, gap, 0f, 0.5f),
+                FxEvent(FxType.HIGH_PASS, s, gap, 0f, 0.5f),
                 FxEvent(FxType.LOOP_ROLL, p - bar / 2, p - bar / 4, p1 = 0.5f),
                 FxEvent(FxType.LOOP_ROLL, p - bar / 4, gap, p1 = 0.25f),
                 FxEvent(FxType.MUTE, gap, p + GAP_HOLD_SEC),
             ),
         )
         return Built(
-            aOut, bCutIn(), p - 2 * bar, p + bar,
-            listOf(Phase("A builds", p - 2 * bar, p - bar / 2), Phase("Roll", p - bar / 2, gap), Phase("Gap", gap, p), Phase("B's drop", p, p + bar)),
+            aOut, bCutIn(), s, p + bar,
+            listOf(Phase("A builds", s, p - bar / 2), Phase("Roll", p - bar / 2, gap), Phase("Gap", gap, p), Phase("B's drop", p, p + bar)),
             handoverSec = p,
         )
     }
@@ -948,20 +1045,22 @@ internal class RecipeBuilder(
      * the floor while the breakdown drops back as it does, then fades out under a rising
      * high-pass across the eight bars.
      */
-    private fun breakdownSwap(): Built {
+    private fun breakdownSwap(mixBars: Int): Built {
         val e = exitSec
-        val end = e + 8 * bar
+        val end = e + mixBars * bar
+        val up = e + mixBars / 4 * bar
+        val half = e + mixBars / 2 * bar
         val aOut = aPlan(
             // Down as B's beat comes up over two bars (never both near full), then a quiet fade under B.
-            gain = listOf(Ramp(e, e + 2 * bar, 1f, 0.2f, Law.CONSTANT_POWER), Ramp(e + 2 * bar, end, 0.2f, 0f)),
+            gain = listOf(Ramp(e, up, 1f, 0.2f, Law.CONSTANT_POWER), Ramp(up, end, 0.2f, 0f)),
             bass = listOf(Ramp(e, e + beat, 1f, 0f)),
-            events = listOf(FxEvent(FxType.HIGH_PASS, e + 4 * bar, end, 0f, 0.5f)),
+            events = listOf(FxEvent(FxType.HIGH_PASS, half, end, 0f, 0.5f)),
         )
-        val bIn = bPlan(listOf(Ramp(toB(e), toB(e + 2 * bar), 0f, 1f, Law.CONSTANT_POWER)), emptyList(), emptyList())
+        val bIn = bPlan(listOf(Ramp(toB(e), toB(up), 0f, 1f, Law.CONSTANT_POWER)), emptyList(), emptyList())
         return Built(
             aOut, bIn, e, end,
-            listOf(Phase("B's beat under A's breakdown", e, e + 4 * bar), Phase("Breakdown fades", e + 4 * bar, end)),
-            handoverSec = e + 2 * bar,
+            listOf(Phase("B's beat under A's breakdown", e, half), Phase("Breakdown fades", half, end)),
+            handoverSec = up,
         )
     }
 
@@ -999,9 +1098,9 @@ internal class RecipeBuilder(
             events = listOf(FxEvent(FxType.SCRATCH, p - bar, p, p1 = 1f, p2 = 0.5f)),
         )
         return Built(
-            aOut, bDropIn(), p - bar, p + bar,
-            listOf(Phase("Catch", p - bar, p - bar + beat), Phase("Scratch", p - bar + beat, p), Phase("Crossfade", p, p + bar)),
-            handoverSec = p + bar,
+            aOut, bDropIn(), p - bar, p + maxOf(bar, overlapSec),
+            listOf(Phase("Catch", p - bar, p - bar + beat), Phase("Scratch", p - bar + beat, p), Phase("Crossfade", p, p + maxOf(bar, overlapSec))),
+            handoverSec = p + maxOf(bar, overlapSec),
         )
     }
 }

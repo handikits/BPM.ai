@@ -138,7 +138,7 @@ fun MixingScreen(state: EngineState, artwork: Map<String, String>, onBack: () ->
                 }
                 Box(Modifier.offset(x = maxWidth * state.mixProgress).width(2.dp).fillMaxHeight().background(Dj.Text))
             }
-            Text("FireTheDJ picks the effects, key and tempo for each mix. There's no manual Mix now.", color = Dj.Muted, fontSize = 12.sp)
+            Text("BPM.ai picks the effects, key and tempo for each mix. There's no manual Mix now.", color = Dj.Muted, fontSize = 12.sp)
         }
         Spacer(Modifier.height(4.dp))
     }

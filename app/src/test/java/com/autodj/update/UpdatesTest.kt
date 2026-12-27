@@ -10,7 +10,7 @@ class UpdatesTest {
     @Test
     fun eachAppFetchesItsOwnApk() {
         val tv = com.autodj.BuildConfig.APPLICATION_ID.removeSuffix(".debug").endsWith(".tv")
-        assertEquals(if (tv) "FireTheDJ-TV-v" else "FireTheDJ-v", Updates.apkPrefix)
+        assertEquals(if (tv) "BPM.ai-TV-v" else "BPM.ai-v", Updates.apkPrefix)
     }
 
     @Test
@@ -25,8 +25,8 @@ class UpdatesTest {
     @Test
     fun readsWhatsNewFromReleaseNotes() {
         val body = """
-            ## FireTheDJ 1.1.0
-            ### New: FireTheDJ TV
+            ## BPM.ai 1.1.0
+            ### New: BPM.ai TV
             - **Start a mix from the couch**: pick a genre crate and a mode.
             - **Full-screen visualizers** start on their own.
             Some prose that isn't a bullet.
@@ -40,7 +40,7 @@ class UpdatesTest {
 
     @Test
     fun plainTextNotesGiveTheirSummary() {
-        val body = "FireTheDJ 1.1.0\r\nFireTheDJ now has an Android TV app.\r\n\r\nNew: FireTheDJ TV\r\nA separate app."
-        assertEquals(listOf("FireTheDJ now has an Android TV app."), Updates.notes(body))
+        val body = "BPM.ai 1.1.0\r\nBPM.ai now has an Android TV app.\r\n\r\nNew: BPM.ai TV\r\nA separate app."
+        assertEquals(listOf("BPM.ai now has an Android TV app."), Updates.notes(body))
     }
 }

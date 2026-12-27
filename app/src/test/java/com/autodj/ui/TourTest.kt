@@ -9,7 +9,7 @@ class TourTest {
     fun whatsNewShowsOnlyStepsNewerThanTheLastTour() {
         // Someone whose last tour was before versions were remembered: everything since 1.3, after a welcome.
         val all = phoneWhatsNew("1.2.99", stems = true)
-        assertEquals("What's new in FireTheDJ", all.first().title)
+        assertEquals("What's new in BPM.ai", all.first().title)
         assertEquals(
             listOf("1.3.0", "1.4.0", "1.4.0", "1.5.0", "1.5.1", "1.6.1", "1.3.1", "1.6.0", "2.0.0", "2.0.0", "2.0.0", "2.0.0", "2.7.0", "2.8.0"),
             all.drop(1).map { it.since },

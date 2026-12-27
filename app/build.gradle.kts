@@ -11,7 +11,8 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.autodj"
+        // Its own id, so this modified build installs beside the original BPM.ai.
+        applicationId = "com.autodj.mod"
         // Jamendo API client id (free at devportal.jamendo.com), from local.properties: jamendo.clientId=…
         val localProps = Properties().apply {
             rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
@@ -22,8 +23,8 @@ android {
         buildConfigField("String", "CAST_APP_ID", "\"${localProps.getProperty("cast.appId", "")}\"")
         minSdk = 26
         targetSdk = 34
-        versionCode = 38
-        versionName = "2.10.1"
+        versionCode = 55
+        versionName = "3.5.2"
     }
 
     // Release key from keystore.properties (kept out of git; see docs/RELEASE_SIGNING.md).
@@ -42,8 +43,7 @@ android {
         }
     }
 
-    // Two apps from one codebase: FireTheDJ for phones, and FireTheDJ TV (its own package, so both
-    // install side by side) with a remote-driven home screen and an auto-rotating visualizer.
+    // The original's BPM.ai TV is not part of this mod: only the phone app is built.
     flavorDimensions += listOf("device", "dist")
     productFlavors {
         create("phone") {
@@ -52,17 +52,14 @@ android {
             // 32-bit one keeps the app installable on older phones, and the x86 ones are left out.
             ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         }
-        create("tv") {
-            dimension = "device"
-            applicationIdSuffix = ".tv"
-        }
         // full: the GitHub release, with Chromecast and the in-app updater. foss: for F-Droid and
         // IzzyOnDroid, with no Google Play libraries and updates left to the store.
         create("full") {
             dimension = "dist"
             isDefault = true
             buildConfigField("boolean", "CASTING", "true")
-            buildConfigField("boolean", "SELF_UPDATE", "true")
+            // The original's releases are signed with another key and are another app: nothing here can update to them.
+            buildConfigField("boolean", "SELF_UPDATE", "false")
         }
         create("foss") {
             dimension = "dist"
@@ -122,8 +119,6 @@ dependencies {
     // Phone only: runs the stem separation model (Demucs, MIT); the model itself is downloaded on request.
     "phoneImplementation"("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 
-    // TV only: draws the UPI code for Support, to scan with a phone (Apache-2.0).
-    "tvImplementation"("com.google.zxing:core:3.5.3")
 
     testImplementation("junit:junit:4.13.2")
     // The real org.json for JVM tests (android.jar only has stubs).

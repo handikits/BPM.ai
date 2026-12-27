@@ -38,7 +38,6 @@ import androidx.compose.ui.unit.sp
 import com.autodj.R
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.Shadow
 import kotlinx.coroutines.delay
@@ -104,7 +103,7 @@ fun SplashScreen(tv: Boolean = false, onDone: () -> Unit) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FireTheDjWordmark(46.sp * k)
+                    AppWordmark(46.sp * k)
                     Text("Your AI DJ for every party", color = Glass.Text, fontSize = 17.sp * k, fontWeight = FontWeight.Medium, letterSpacing = 1.sp)
                 }
             }
@@ -116,15 +115,13 @@ fun SplashScreen(tv: Boolean = false, onDone: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text("Made with passion", color = Glass.Muted, fontSize = 13.sp * k)
-                Icon(Icons.Filled.Favorite, "love", tint = Color(0xFFFF375F), modifier = Modifier.size(14.dp * k))
-                Text("by Surya", color = Glass.Muted, fontSize = 13.sp * k)
+                Text("Made with passion by Handikits", color = Glass.Muted, fontSize = 13.sp * k)
             }
         }
     }
 }
 
-/** The app icon as the launcher shows it: the flat orange tile with the bar flame, rounded by [corner]. */
+/** The app icon as the launcher shows it: the playing record with its live bars, rounded by [corner]. */
 @Composable
 fun AppIcon(size: Dp, corner: Dp, modifier: Modifier = Modifier) {
     Box(modifier.size(size).clip(RoundedCornerShape(corner))) {
@@ -134,15 +131,15 @@ fun AppIcon(size: Dp, corner: Dp, modifier: Modifier = Modifier) {
     }
 }
 
-/** The app's name as on the splash: "Fire" in flat orange with a soft glow, then "TheDJ". Used wherever the name is a title. */
+/** The app's name as on the splash: "BPM" in flat orange with a soft glow, then ".ai". Used wherever the name is a title. */
 @Composable
-fun FireTheDjWordmark(fontSize: TextUnit, modifier: Modifier = Modifier) {
+fun AppWordmark(fontSize: TextUnit, modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.Bottom) {
         Text(
-            "Fire",
+            "BPM",
             style = TextStyle(shadow = Shadow(Color(0x8CFF7814), Offset.Zero, 36f)),
             color = Glass.Ember, fontSize = fontSize, fontWeight = FontWeight.Black, letterSpacing = (-1).sp,
         )
-        Text("TheDJ", color = Dj.Text, fontSize = fontSize, fontWeight = FontWeight.Black, letterSpacing = (-1).sp)
+        Text(".ai", color = Dj.Text, fontSize = fontSize, fontWeight = FontWeight.Black, letterSpacing = (-1).sp)
     }
 }

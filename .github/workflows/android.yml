@@ -21,10 +21,10 @@ jobs:
       - name: Unit tests and debug build
         run: |
           chmod +x gradlew
-          ./gradlew testPhoneFullDebugUnitTest testTvFullDebugUnitTest assemblePhoneFullDebug assembleTvFullDebug --no-daemon
+          ./gradlew testPhoneFullDebugUnitTest assemblePhoneFullDebug --no-daemon
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: FireTheDJ-debug-apks
+          name: BPM.ai-debug-apks
           path: app/build/outputs/apk/*/debug/*.apk
