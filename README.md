@@ -10,6 +10,8 @@ A free Android app that mixes your music by itself, on the beat, from the first 
 
 **[Install](docs/INSTALL.md)** · **[How it works](docs/HOW_IT_WORKS.md)** · **[Report a problem](https://github.com/handikits/BPM.ai/issues)**
 
+**BPM.ai by [Handikits](https://handikits.com/)**
+
 *A modified version of [FireTheDJ](https://github.com/suryablaze02-byte/FireTheDJ) by Surya Vardhan*
 
 </div>
@@ -82,7 +84,7 @@ BPM.ai exists because of **[FireTheDJ](https://github.com/suryablaze02-byte/Fire
 song analysis, the visualizers and most of the design are Surya's work. If you like this app, please
 visit the original project and give it a star.
 
-BPM.ai is a separate, modified version by Handikits, changed since December 2026. Please report problems
+BPM.ai is a separate, modified version by [Handikits](https://handikits.com/), changed since December 2026. Please report problems
 with it [here](https://github.com/handikits/BPM.ai/issues), not to the original project.
 
 Also with thanks to [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor),

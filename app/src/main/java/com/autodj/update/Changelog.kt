@@ -14,12 +14,13 @@ object Changelog {
 
     val versions = listOf(
         Version(
-            "3.5.2",
-            "No Google sign-in any more. See why each song was picked. Longer mixes and a sleep timer. Sync your devices through Google Drive, and arrange and change the set as it plays.",
+            "3.5.3",
+            "Updates from inside the app. No Google sign-in any more. See why each song was picked. Longer mixes and a sleep timer. Sync your devices through Google Drive, and arrange and change the set as it plays.",
             listOf(
                 Section(
                     "New",
                     listOf(
+                        Change("Check for updates", "At the top of Settings: see whether a newer BPM.ai is out, and install it from there. It also looks once a day by itself."),
                         Change("Why this song", "In Coming up, next to Genre: how the next song fits the one playing, such as same tempo, same key, Hindi. Each song in the list says so too."),
                         Change("Sleep timer", "Tap the moon on Now Playing: the music fades out and pauses after 5 minutes to 2 hours, or after this song."),
                         Change("Short, normal or long mixes", "In Settings and on the DJ desk. Long lets songs play together for 20 to 40 seconds, with slower echo, reverb and filter builds."),

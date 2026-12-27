@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -124,6 +125,27 @@ fun SettingsScreen(onBack: () -> Unit, onEditTaste: () -> Unit = {}, onUnhide: (
             }
             Text("Settings", color = Glass.Text, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.8).sp,
                 modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 16.dp))
+            // The FOSS build gets its updates from its store.
+            if (com.autodj.BuildConfig.SELF_UPDATE) {
+                GlassHeading("Updates", Modifier.padding(start = 4.dp, bottom = 8.dp))
+                // Up to date: one quiet row. An update, a download or a problem: the full card.
+                if (state == UpdateState.UpToDate || state == UpdateState.Idle || state == UpdateState.Checking) {
+                    Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp))) {
+                        SettingRow(
+                            if (state == UpdateState.UpToDate) "You're up to date" else "Checking for updates…",
+                            "BPM.ai ${Updates.current} · ${checkedLabel(checked)}",
+                            Modifier.clickable(role = Role.Button, onClickLabel = "Check for updates") { Updates.check(context) },
+                            icon = { IconTile(Color(0xFF30D158)) { Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(18.dp)) } },
+                        ) { Text("Check now", color = Glass.EmberText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+                        Divider()
+                        AutoCheckRow(auto) { auto = it; Updates.setAutoCheck(context, it) }
+                    }
+                } else {
+                    UpdateCard(state, checked)
+                    Column(Modifier.padding(top = 10.dp).fillMaxWidth().glass(RoundedCornerShape(20.dp))) { AutoCheckRow(auto) { auto = it; Updates.setAutoCheck(context, it) } }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
             GlassHeading("Appearance", Modifier.padding(start = 4.dp, bottom = 8.dp))
             ThemeChoice()
             Text(
@@ -150,29 +172,12 @@ fun SettingsScreen(onBack: () -> Unit, onEditTaste: () -> Unit = {}, onUnhide: (
 
             AnalysisSettings()
 
-            GlassHeading(if (com.autodj.BuildConfig.SELF_UPDATE) "Updates" else "What's new", Modifier.padding(start = 4.dp, top = 24.dp, bottom = 8.dp))
-            // Up to date: one quiet row. An update, a download or a problem: the full card. The FOSS
-            // build gets its updates from its store, so it has only What's new.
-            if (!com.autodj.BuildConfig.SELF_UPDATE) Unit
-            else if (state == UpdateState.UpToDate || state == UpdateState.Idle || state == UpdateState.Checking) {
-                Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp))) {
-                    SettingRow(
-                        if (state == UpdateState.UpToDate) "You're up to date" else "Checking for updates…",
-                        "BPM.ai ${Updates.current} · ${checkedLabel(checked)}",
-                        Modifier.clickable(role = Role.Button, onClickLabel = "Check again") { Updates.check(context) },
-                        icon = { IconTile(Color(0xFF30D158)) { Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(18.dp)) } },
-                    ) { Text("Check again", color = Glass.EmberText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
-                    Divider()
-                    AutoCheckRow(auto) { auto = it; Updates.setAutoCheck(context, it) }
-                }
-            } else {
-                UpdateCard(state, checked)
-                Column(Modifier.padding(top = 10.dp).fillMaxWidth().glass(RoundedCornerShape(20.dp))) { AutoCheckRow(auto) { auto = it; Updates.setAutoCheck(context, it) } }
-            }
+            GlassHeading("What's new", Modifier.padding(start = 4.dp, top = 24.dp, bottom = 8.dp))
             WhatsNew()
 
             GlassHeading("About", Modifier.padding(start = 4.dp, top = 24.dp, bottom = 8.dp))
             Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp))) {
+                AboutRow("BPM.ai by Handikits", "handikits.com ›") { open(context, "https://handikits.com/") }
                 AboutRow("Source code on GitHub", "›") { open(context, "https://github.com/handikits/BPM.ai") }
                 AboutRow("Based on FireTheDJ by Surya Vardhan", "›") { open(context, "https://github.com/suryablaze02-byte/FireTheDJ") }
                 AboutRow("License", "GPL-3.0", onClick = null)
@@ -206,7 +211,7 @@ private fun UpdateCard(state: UpdateState, checkedAt: Long) {
                 "${mb(state.read)} of ${mb(state.release.sizeBytes)} · the music keeps playing"
             is UpdateState.Installing -> "Installing ${state.release.version}" to
                 "Android asks you to confirm. BPM.ai restarts on the new version; your music and settings stay."
-            is UpdateState.Failed -> "Update didn't work" to state.reason
+            is UpdateState.Failed -> (if (state.release == null) "Couldn't check for updates" else "Update didn't work") to state.reason
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(48.dp).background(Glass.Fire, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
@@ -240,7 +245,7 @@ private fun UpdateCard(state: UpdateState, checkedAt: Long) {
             Row(Modifier.padding(top = 10.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(checkedLabel(checkedAt), color = Glass.Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
                 Text(
-                    "Check again", color = Glass.EmberText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    "Check now", color = Glass.EmberText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) { Updates.check(context) }.padding(vertical = 12.dp, horizontal = 4.dp),
                 )
             }

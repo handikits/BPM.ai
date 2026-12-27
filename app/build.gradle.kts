@@ -23,8 +23,8 @@ android {
         buildConfigField("String", "CAST_APP_ID", "\"${localProps.getProperty("cast.appId", "")}\"")
         minSdk = 26
         targetSdk = 34
-        versionCode = 55
-        versionName = "3.5.2"
+        versionCode = 56
+        versionName = "3.5.3"
     }
 
     // Release key from keystore.properties (kept out of git; see docs/RELEASE_SIGNING.md).
@@ -58,8 +58,7 @@ android {
             dimension = "dist"
             isDefault = true
             buildConfigField("boolean", "CASTING", "true")
-            // The original's releases are signed with another key and are another app: nothing here can update to them.
-            buildConfigField("boolean", "SELF_UPDATE", "false")
+            buildConfigField("boolean", "SELF_UPDATE", "true")
         }
         create("foss") {
             dimension = "dist"
